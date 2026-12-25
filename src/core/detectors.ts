@@ -55,7 +55,7 @@ const SECRET_KEY = '(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?
 
 // Order matters only for readability; confidence drives conflict resolution.
 const DETECTORS: DetectorDef[] = [
-  { type: 'AWS_KEY', name: 'aws-access-key', confidence: 0.99, re: /\bAKIA[0-9A-Z]{16}\b/g },
+  { type: 'AWS_KEY', name: 'aws-access-key', confidence: 0.99, re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   // Federal CM/ECF case numbers: office:yy-type-number(-judge initials), e.g. 2:23-cv-00456-DBB
   { type: 'CASE_NUMBER', name: 'fed-case-no', confidence: 0.93, re: /\b\d:\d{2}-[a-z]{2}-\d{3,6}(?:-[A-Za-z]{1,4})*\b/g },
   // Bankruptcy / adversary short form, e.g. 23-12345 or 23-02001
@@ -74,7 +74,15 @@ const DETECTORS: DetectorDef[] = [
   { type: 'API_KEY', name: 'gitlab-pat', confidence: 0.97, re: /\bglpat-[A-Za-z0-9_-]{20,}/g },
   { type: 'API_KEY', name: 'npm-token', confidence: 0.97, re: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { type: 'API_KEY', name: 'google-api-key', confidence: 0.97, re: /\bAIza[0-9A-Za-z_-]{35}(?![\w-])/g },
-  { type: 'PRIVATE_KEY', name: 'pem-private-key', confidence: 0.99, re: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g },
+  // Slack bodies are hyphen-separated; the length and digit minimums skip
+  // documentation placeholders such as `xoxb-your-token-here`.
+  {
+    type: 'API_KEY',
+    name: 'slack-token',
+    confidence: 0.97,
+    re: /\bxox[abprs](?:-[A-Za-z0-9]+){2,}/g,
+    validate: (m) => m.length >= 25 && m.replace(/\D/g, '').length >= 8,
+  },
   // `password=…`, `"client_secret": "…"`, `DB_PASSWORD: …`, `aws_secret_access_key = …`.
   // Only the VALUE is replaced, so the key name stays readable for the model.
   // Quoted values may hold any character; unquoted ones skip what is plainly
@@ -148,6 +156,65 @@ function runDetector(text: string, d: DetectorDef): RawMatch[] {
   return out;
 }
 
+/**
+ * PEM private keys, complete or cut off before the END line. Not a DETECTORS
+ * entry because a single lazy regex rescans to the end of the input for every
+ * BEGIN that has no END; this stays linear.
+ */
+function detectPrivateKeys(text: string): RawMatch[] {
+  // Created per call: these carry lastIndex state.
+  const begin = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
+  const end = /-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+  const headerBreak = /[ \t]*\r?\n/y;
+  // Group 1 runs up to the last base64 character; group 2 is the base64 alone.
+  const bodyLine = /([ \t]*([A-Za-z0-9+/]+={0,2}))[ \t]*(?:\r?\n|$)/y;
+
+  /** Where a truncated key's body ends, or null if no key body follows the header. */
+  const truncatedEnd = (from: number): number | null => {
+    headerBreak.lastIndex = from;
+    if (!headerBreak.test(text)) return null;
+    let pos = headerBreak.lastIndex;
+    let width = 0; // length of the first body line
+    let last: number | null = null;
+    for (;;) {
+      bodyLine.lastIndex = pos;
+      const line = bodyLine.exec(text);
+      if (!line) return last;
+      const run = line[2];
+      if (last === null) {
+        if (run.length < 16 || !/[A-Z]/.test(run)) return null;
+        width = run.length;
+      } else if (run.length !== width && !(/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run))) {
+        // Keeps a short final line, but not words or paths that happen to be base64.
+        return last;
+      }
+      last = pos + line[1].length;
+      pos = bodyLine.lastIndex;
+    }
+  };
+
+  const out: RawMatch[] = [];
+  let noEndAhead = false; // once one END search fails, every later one would too
+  let m: RegExpExecArray | null;
+  while ((m = begin.exec(text)) !== null) {
+    let stop: number | null = null;
+    let detector = 'pem-private-key';
+    if (!noEndAhead) {
+      end.lastIndex = begin.lastIndex;
+      if (end.test(text)) stop = end.lastIndex;
+      else noEndAhead = true;
+    }
+    if (stop === null) {
+      stop = truncatedEnd(begin.lastIndex);
+      detector = 'pem-private-key-truncated';
+    }
+    if (stop === null) continue;
+    out.push({ type: 'PRIVATE_KEY', value: text.slice(m.index, stop), start: m.index, end: stop, confidence: 0.99, detector });
+    begin.lastIndex = stop;
+  }
+  return out;
+}
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -177,6 +244,7 @@ export function detectCustomTerms(text: string, terms: CustomTerm[]): RawMatch[]
 export function detectAll(text: string, customTerms: CustomTerm[] = []): RawMatch[] {
   const matches = [...detectCustomTerms(text, customTerms)];
   for (const d of DETECTORS) matches.push(...runDetector(text, d));
+  matches.push(...detectPrivateKeys(text));
   return matches;
 }
 

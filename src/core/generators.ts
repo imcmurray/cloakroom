@@ -146,7 +146,7 @@ export function generateRealistic(type: EntityType, original: string, seed = 0):
         : `${pick(rng, LAST)} v. ${pick(rng, LAST)}`;
     case 'AWS_KEY': {
       const cs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'; // base32-ish, like a real key body
-      let s = 'AKIA';
+      let s = original.startsWith('ASIA') ? 'ASIA' : 'AKIA'; // temporary keys stay temporary
       for (let i = 0; i < 16; i++) s += cs[int(rng, 0, cs.length - 1)];
       return s;
     }
@@ -166,6 +166,13 @@ export function generateRealistic(type: EntityType, original: string, seed = 0):
     case 'PATH':
       return original.replace(/[^/\\.:]+/g, (seg) => (seg.length > 1 ? mimic(seg, rng) : seg));
     case 'PRIVATE_KEY':
+      // Truncated key (no END line): keep the BEGIN line, mimic all that follows.
+      if (!/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(original)) {
+        return original.replace(
+          /^(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)([\s\S]*)$/,
+          (_, head: string, body: string) => head + mimic(body, rng),
+        );
+      }
       // Keep the BEGIN/END armor lines so the decoy still reads as a key block;
       // mimic only the body between them.
       return original.replace(
