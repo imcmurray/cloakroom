@@ -79,6 +79,10 @@ NOT re-trip the guard, so `cloak`'s own output flows through normally. Neither
 direction needs the session env — the guard never transforms, so it has no mapping to
 keep.
 
+Term packs set through `$CLOAK_PACKS` do not reach hooks inside a Claude Code started
+with `cloak wrap`. Name the pack in the hook command instead
+(`cloak hook guard --pack /path/org-terms.json`).
+
 ### 3. Transparent auto-cloak (the magic — buildable, with sharp edges)
 
 `PostToolUse` sanitizes every `Read`/`Bash`/`Grep`/MCP-tool result into decoys before the model
@@ -107,7 +111,9 @@ Two things to know before turning this on:
   `CLOAK_SESSION_BRIDGE` (a path) and `CLOAK_PASS` (a passphrase) in the shell that
   launches Claude Code. The `cloak hook sanitize` handler accumulates into that bridge
   with `--merge` semantics so a value seen in one read maps to the same decoy in the
-  next, and `restore` reverses the whole session consistently.
+  next, and `restore` reverses the whole session consistently. Claude Code must be
+  started directly for this: `cloak wrap` does not pass `CLOAK_*` variables on, so under
+  `cloak wrap -- claude` the transparent hooks withhold output and deny writes.
 - Performance: the passphrase→key derivation is deliberately expensive (PBKDF2 600k),
   and hooks run as a fresh process per tool call — so the first call derives once and
   caches the raw derived key in `<bridge>.key` (mode 0600, git-ignored). Warm calls

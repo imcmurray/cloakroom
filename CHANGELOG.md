@@ -13,6 +13,8 @@ versions may include breaking changes.
 - **The hooks check the output of failing Bash commands.** A new `cloak hook command` mode (also done by `cloak hook restore` on Bash) appends an `[exit code N]` line so a failing command arrives as normal output; commands it cannot rewrite safely, such as ones using `exit` or `set -e`, are denied with a reason, and unchecked error text gets a `PostToolUseFailure` warning. Re-copy the `hooks` block and the `permissions` rule from your profile to pick this up.
 - **Some file writes ask for approval before restoring.** The restore hook asks when a Write or Edit restores a decoy alongside a reserved-range value that is not in the session mapping, or restores more than 25 distinct values; other writes restore without a prompt.
 - Parallel Claude Code hooks take turns on the session bridge through a lock file (`<bridge>.lock`), so every decoy they emit restores. A lock left by a stopped hook is recovered; a hook that cannot get the lock before its deadline withholds the output or denies the call.
+- `cloak wrap` starts the wrapped command without any `CLOAK_*` environment variable; the rest of the environment is passed on. Hooks inside a wrapped Claude Code need their packs from `--pack`.
+- Secret assignments inside escaped JSON (`\"password\":\"…\"`, at any escaping depth) are detected; only the value is replaced.
 
 ## [0.4.3] — 2026-10-26
 

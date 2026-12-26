@@ -11,6 +11,9 @@
 // The wrapped command sees only reserved-range decoys; your terminal shows the
 // real values. Pass --bridge (with $CLOAK_PASS) to ALSO persist the mapping for
 // restoring later replies pasted from elsewhere.
+//
+// The command is started without any CLOAK_* environment variable; the rest of
+// the environment is passed on.
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -40,6 +43,16 @@ export function makeLineRestorer(
       buf = '';
     },
   };
+}
+
+/** The environment for the wrapped command: everything in `env` except CLOAK_* variables. */
+export function childEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  // Windows environment names are case-insensitive.
+  const isCloak = (name: string) => (platform === 'win32' ? name.toUpperCase() : name).startsWith('CLOAK_');
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !isCloak(name)));
 }
 
 export async function cmdWrap(args: ParsedArgs): Promise<number> {
@@ -87,7 +100,7 @@ export async function cmdWrap(args: ParsedArgs): Promise<number> {
   }
 
   // Run the child: sanitized stdin + args in, restored stdout out, stderr through.
-  const child = spawn(cmd[0], sanitizedArgs, { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(cmd[0], sanitizedArgs, { stdio: ['pipe', 'pipe', 'inherit'], env: childEnv() });
   const restorer = makeLineRestorer(
     () => mapping,
     (s) => process.stdout.write(s),

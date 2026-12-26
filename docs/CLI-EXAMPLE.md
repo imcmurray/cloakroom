@@ -115,7 +115,9 @@ names, or the email, so there was nothing to restore for those. If a value you
 
 Everything above in one command, when your LLM has a CLI. `wrap` sanitizes stdin
 and the child's arguments, runs the command, and restores its stdout — the mapping
-lives and dies in memory, so there is no bridge file and no passphrase at all:
+lives and dies in memory, so there is no bridge file and no passphrase at all.
+The command is started without `CLOAK_*` variables, and the rest of the
+environment is passed on:
 
 ```bash
 cat ecf-incident.log | cloak wrap -- claude -p "diagnose this filing failure"

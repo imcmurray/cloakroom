@@ -164,7 +164,8 @@ describe('overlapping matches in sanitize', () => {
     const t = Date.now();
     const r = engine.sanitize(src, term('Moss'));
     expect(Date.now() - t).toBeLessThan(10000);
-    for (const part of ['files.corp.io', '3f2b8c1e-1111', '@corp.io', 'Moss', 'Zebra', 'Quartz']) {
+    // Whole phrases: 20k random decoys can contain a short word by chance.
+    for (const part of ['files.corp.io', '3f2b8c1e-1111', '@corp.io', 'Moss-Zebra', '-Quartz']) {
       expect(r.sanitized.includes(part), part).toBe(false);
     }
   }, 60000);

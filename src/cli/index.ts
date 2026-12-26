@@ -22,6 +22,7 @@ COMMANDS
   restore    Re-inflate real data from a sanitized/AI-returned text.
   wrap       Run a command with stdin+args sanitized and stdout restored:
              cat log | cloak wrap -- claude -p "diagnose". No bridge needed.
+             The command is started without CLOAK_* variables.
   scan       Detect-only; accepts many files (pre-commit passes filenames).
              Prints a masked audit; exits 3 if anything is found.
   inspect    Show the masked audit of an existing bridge file.

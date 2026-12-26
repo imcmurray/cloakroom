@@ -305,6 +305,260 @@ describe('private keys', () => {
   }, 60000);
 });
 
+describe('secret assignments inside escaped JSON', () => {
+  const PW = 'Winter2026!xyz';
+  const MODES = ['realistic', 'token'] as const;
+  const DEPTHS = [1, 2, 3];
+  const SINGLE = String.raw`{"body":"{\"password\":\"Winter2026!xyz\"}"}`;
+
+  const wrap = (s: string) => JSON.stringify({ body: s });
+  const doc = (v: string, n: number) => {
+    let s = JSON.stringify({ password: v });
+    for (let i = 0; i < n; i++) s = wrap(s);
+    return s;
+  };
+  const raw = (v: string, n: number) => {
+    let s = v;
+    for (let i = 0; i <= n; i++) s = JSON.stringify(s).slice(1, -1);
+    return s;
+  };
+  const found = (src: string) => roundTrip(src).mapping.map((m) => [m.type, m.original]);
+  const unchanged = (src: string, opts?: Parameters<typeof engine.sanitize>[1]) => {
+    const r = engine.sanitize(src, opts);
+    expect(r.sanitized, src).toBe(src);
+    expect(r.mapping, src).toHaveLength(0);
+  };
+
+  it('replaces the value in a JSON string inside a JSON document', () => {
+    const r = roundTrip(SINGLE);
+    expect(r.sanitized).not.toContain(PW);
+    expect(found(SINGLE)).toEqual([['SECRET', PW]]);
+    expect(r.sanitized.startsWith(String.raw`{"body":"{\"password\":\"`)).toBe(true);
+    expect(r.sanitized.endsWith(String.raw`\"}"}`)).toBe(true);
+  });
+
+  for (const n of DEPTHS) {
+    for (const mode of MODES) {
+      it(`replaces only the value at depth ${n} in ${mode} mode`, () => {
+        const src = doc(PW, n);
+        const r = engine.sanitize(src, { mode });
+        expect(r.sanitized).not.toContain(PW);
+        expect(r.mapping.map((m) => [m.type, m.original])).toEqual([['SECRET', PW]]);
+        expect(r.sanitized).toBe(src.replace(PW, () => r.mapping[0].placeholder));
+        expect(engine.desanitize(r.sanitized, r.mapping)).toBe(src);
+      });
+    }
+  }
+
+  it('writes a token between the unchanged delimiters', () => {
+    expect(engine.sanitize(SINGLE, { mode: 'token' }).sanitized).toBe(String.raw`{"body":"{\"password\":\"«SECRET_1»\"}"}`);
+    const src = doc(PW, 2);
+    expect(engine.sanitize(src, { mode: 'token' }).sanitized).toBe(src.replace(PW, '«SECRET_1»'));
+  });
+
+  it('has no depth limit', () => {
+    expect(found(doc(PW, 8))).toEqual([['SECRET', PW]]);
+  });
+
+  const values: Array<[string, string]> = [
+    ['a double quote', 'Moss"Zebra77'],
+    ['a trailing backslash', 'Moss-Zebra77\\'],
+    ['two trailing backslashes', 'Moss-Zebra77\\\\'],
+    ['an inner backslash', 'Moss\\Zebra77'],
+    ['a backslash before a quote', 'Moss\\"Zebra77'],
+    ['a trailing quote', 'Moss-Zebra77"'],
+    ['apostrophe, space, comma and braces', "Moss'Zebra 77, {x}"],
+    ['backticks', 'Moss`Zebra`77'],
+    ['a newline', 'Moss-Zebra\nQuartz'],
+    ['a tab and a control character', 'Moss\tZebra\u0001Quartz'],
+  ];
+  for (const [label, v] of values) {
+    it(`takes the whole raw value with ${label}`, () => {
+      for (const n of DEPTHS) {
+        for (const mode of MODES) {
+          const src = doc(v, n);
+          const r = engine.sanitize(src, { mode });
+          expect(r.mapping.map((m) => [m.type, m.original]), `depth ${n} ${mode}`).toEqual([['SECRET', raw(v, n)]]);
+          expect(r.sanitized).toBe(src.replace(raw(v, n), () => r.mapping[0].placeholder));
+          expect(engine.desanitize(r.sanitized, r.mapping)).toBe(src);
+        }
+      }
+    });
+  }
+
+  it('reads each backslash run before a quote as closing, escaped or no match', () => {
+    const bs = (count: number) => '\\'.repeat(count);
+    for (const k of [1, 3, 7]) {
+      const d = bs(k) + '"';
+      for (let r = 0; r <= 4 * (k + 1); r++) {
+        const src = `password=${d}abcdefgh${bs(r)}"ijklmnop${d} end`;
+        const rem = r % (2 * (k + 1));
+        const expected =
+          rem === k ? [`abcdefgh${bs(r - k)}`] : rem === 2 * k + 1 ? [`abcdefgh${bs(r)}"ijklmnop`] : [];
+        const got = roundTrip(src).mapping.map((m) => m.original);
+        expect(got, `k=${k} r=${r}`).toEqual(expected);
+      }
+    }
+  });
+
+  const keys = [
+    'pass', 'password', 'passwd', 'pwd', 'secret', 'token', 'api_key', 'api-key', 'apikey', 'access_key',
+    'private_key', 'credential', 'credentials', 'client_secret', 'DB_PASSWORD', 'PassWord', 'TOKEN',
+  ];
+  for (const key of keys) {
+    it(`accepts the key ${key}`, () => {
+      const src = wrap(JSON.stringify({ [key]: PW }));
+      expect(found(src)).toEqual([['SECRET', PW]]);
+    });
+  }
+
+  it('allows whitespace around the separator and an unquoted key', () => {
+    const sources = [
+      String.raw`{"body":"{\"password\" : \"Winter2026!xyz\"}"}`,
+      String.raw`{"body":"password  =  \"Winter2026!xyz\""}`,
+      wrap(JSON.stringify({ password: PW }, null, 2)),
+      String.raw`{"cmd":"export PASSWORD=\"Winter2026!xyz\""}`,
+    ];
+    for (const src of sources) expect(found(src), src).toEqual([['SECRET', PW]]);
+  });
+
+  it('keeps several assignments separate and the text between them unchanged', () => {
+    const src = wrap(JSON.stringify({ user: 'bob', password: PW, client_secret: 'Moss-Zebra-77' }));
+    const r = roundTrip(src);
+    expect(r.mapping.map((m) => m.type)).toEqual(['SECRET', 'SECRET']);
+    expect(r.mapping.map((m) => m.original).sort()).toEqual([PW, 'Moss-Zebra-77'].sort());
+    expect(r.sanitized).toContain(String.raw`\"user\":\"bob\"`);
+    expect(r.sanitized).toContain(String.raw`\"password\":\"`);
+    expect(r.sanitized).toContain(String.raw`\"client_secret\":\"`);
+    const t = engine.sanitize(src, { mode: 'token' });
+    let expected = src;
+    for (const m of t.mapping) expected = expected.replace(m.original, () => m.placeholder);
+    expect(t.sanitized).toBe(expected);
+  });
+
+  it('matches unquoted values after an escaped key', () => {
+    for (const n of DEPTHS) {
+      let src = JSON.stringify({ token: 12345678 });
+      for (let i = 0; i < n; i++) src = wrap(src);
+      expect(found(src), `depth ${n}`).toEqual([['SECRET', '12345678']]);
+    }
+  });
+
+  it('skips the listed words as unquoted values', () => {
+    for (const word of ['null', 'true', 'false', 'undefined', 'boolean', 'unknown']) {
+      for (const n of DEPTHS) {
+        let src = `{"token":${word}}`;
+        for (let i = 0; i < n; i++) src = wrap(src);
+        unchanged(src);
+      }
+    }
+  });
+
+  it('counts the 6-character minimum in source characters', () => {
+    expect(found(doc('abcdef', 1))).toEqual([['SECRET', 'abcdef']]);
+    expect(found(doc('a"b', 1))).toEqual([['SECRET', raw('a"b', 1)]]);
+  });
+
+  it('leaves empty, short, variable, token and interrupted values alone', () => {
+    for (const n of DEPTHS) {
+      for (const v of ['', 'abcde', '${DB_PASS}', '«SECRET_1»', 'Moss«Zebra77', 'Moss»Zebra77']) unchanged(doc(v, n));
+    }
+    unchanged(wrap('{"token":null}'));
+    unchanged(String.raw`"password=\"" + pw + "\""`);
+    unchanged(String.raw`password=\"Winter2026!xyz" tail\"`);
+  });
+
+  it('needs a closing delimiter before a raw newline or the end of the text', () => {
+    unchanged(String.raw`{\"password\":\"Winter2026!xyz`);
+    unchanged(String.raw`{\"password\":\"Winter2026!xyz` + '\n' + String.raw`\"}`);
+    unchanged(String.raw`password=\"Winter2026!xyz\\`);
+  });
+
+  it('does not run an empty or short value into the next field', () => {
+    for (const n of DEPTHS) {
+      for (const password of ['', 'abc']) {
+        let src = JSON.stringify({ password, user: 'bob', note: 'nothing to hide here' });
+        for (let i = 0; i < n; i++) src = wrap(src);
+        unchanged(src);
+      }
+    }
+  });
+
+  it('honors the whitelist, enabledTypes and minConfidence', () => {
+    unchanged(SINGLE, { whitelist: [PW] });
+    unchanged(SINGLE, { enabledTypes: ['EMAIL'] });
+    unchanged(SINGLE, { minConfidence: 0.9 });
+    expect(engine.sanitize(SINGLE, { enabledTypes: ['SECRET'], minConfidence: 0.85 }).mapping).toHaveLength(1);
+  });
+
+  it('keeps the type EMAIL for an email filling the whole value', () => {
+    const email = 'jane.doe@corp-mail.com';
+    expect(found(doc(email, 1))).toEqual([['EMAIL', email]]);
+  });
+
+  it('reuses the placeholder from priorMapping', () => {
+    const first = engine.sanitize(SINGLE);
+    const next = String.raw`again: {\"token\":\"Winter2026!xyz\"}`;
+    const second = engine.sanitize(next, { priorMapping: first.mapping });
+    expect(second.sanitized).toBe(next.replace(PW, () => first.mapping[0].placeholder));
+    expect(engine.desanitize(second.sanitized, second.mapping)).toBe(next);
+  });
+
+  it('gives the same results on repeated calls', () => {
+    const run = () => engine.sanitize(SINGLE, { mode: 'token' });
+    const first = run();
+    engine.sanitize(doc('another-value-1234', 3));
+    expect(run().sanitized).toBe(first.sanitized);
+    expect(run().mapping).toEqual(first.mapping);
+  });
+
+  it('gives the expected matches for input without escaped quotes', () => {
+    expect(found('{"client_secret": "s3cr3t-v4lue-0042"}')).toEqual([['SECRET', 's3cr3t-v4lue-0042']]);
+    expect(found("password='Winter2026!xyz'")).toEqual([['SECRET', PW]]);
+    expect(found('token: 12345678')).toEqual([['SECRET', '12345678']]);
+    expect(found(String.raw`password=\Winter2026xyz`)).toEqual([['SECRET', String.raw`\Winter2026xyz`]]);
+    for (const src of ['token: string', 'pass = prompt("x")', 'password=$DB_PASSWORD', 'token = process.env.TOKEN']) {
+      unchanged(src);
+    }
+  });
+
+  const timed = (src: string) => {
+    const t = Date.now();
+    const r = engine.sanitize(src);
+    expect(Date.now() - t).toBeLessThan(10000);
+    expect(engine.desanitize(r.sanitized, r.mapping)).toBe(src);
+    return r;
+  };
+
+  for (const [label, separator] of [['separate lines', '\n'], ['one line', ' ']]) {
+    it(`sanitizes 20k documents on ${label} in time`, () => {
+      const src = Array.from({ length: 20000 }, (_, i) => doc(`Qzv7-${String(i).padStart(5, '0')}-end!`, 1)).join(separator);
+      const r = timed(src);
+      expect(r.mapping).toHaveLength(20000);
+      expect(r.sanitized.match(/Qzv7-\d{5}-end!/g)).toBeNull();
+    }, 60000);
+  }
+
+  it('finishes in time on a long unterminated value', () => {
+    expect(timed(String.raw`password=\"` + 'a'.repeat(200000)).mapping).toHaveLength(0);
+  }, 60000);
+
+  it('finishes in time on long backslash runs', () => {
+    const run = '\\'.repeat(200000);
+    for (const src of [
+      `password${run}`,
+      `password=${run}`,
+      `password=${run}"abcdefgh`,
+      String.raw`password=\"abcdefgh` + run,
+      String.raw`password=\"abcdefgh` + run + '"',
+      String.raw`password=\"` + String.raw`\\\"x`.repeat(50000),
+      String.raw`password=\"` + String.raw`\\n`.repeat(50000),
+    ]) {
+      timed(src);
+    }
+  }, 120000);
+});
+
 describe('decoy pool exhaustion', () => {
   // Before the fix, the 19th distinct hostname (pool: 18) or the 763rd
   // distinct IPv4 (pool: 762 RFC 5737 addresses) made sanitize() loop forever.

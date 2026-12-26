@@ -119,8 +119,11 @@ curates it as you review real documents; Export pack shares the result back to t
 
 ```bash
 cloak sanitize app.log --pack org-terms.json --bridge s.cloak
-export CLOAK_PACKS=/etc/cloak/org-terms.json    # applies everywhere
+export CLOAK_PACKS=/etc/cloak/org-terms.json    # applies to the CLI, wrap and hooks
 ```
+
+Hooks inside a command started by `cloak wrap` do not receive the variable, so use
+`--pack` in the hook command there.
 
 Format: [`integrations/packs/example-courthouse.json`](integrations/packs/example-courthouse.json).
 Stated plainly: a real pack is itself a list of the names you protect — keep it on an

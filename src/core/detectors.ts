@@ -86,6 +86,10 @@ const DETECTORS: DetectorDef[] = [
   },
   // `password=…`, `"client_secret": "…"`, `DB_PASSWORD: …`, `aws_secret_access_key = …`.
   // Only the VALUE is replaced, so the key name stays readable for the model.
+  // In escaped JSON (`\"password\":\"…\"`) group 1 is the k backslashes before the
+  // opening quote. A run of r backslashes before a `"` closes the value when
+  // r ≡ k (mod 2(k+1)) and is an escaped quote inside it when r ≡ 2k+1; any
+  // other run means no match. The value is kept as written, still escaped.
   // Quoted values may hold any character; unquoted ones skip what is plainly
   // code (`token: string`, `pass = prompt(…)`, `$VAR` / `${VAR}` / `process.env.X`) so
   // the guard doesn't deny every source file that declares a `token` field.
@@ -98,11 +102,23 @@ const DETECTORS: DetectorDef[] = [
   },
   {
     type: 'SECRET',
+    name: 'secret-assignment-escaped',
+    confidence: 0.85,
+    group: 2,
+    re: new RegExp(
+      SECRET_KEY +
+        String.raw`(?:\\*["'])?\s*[:=]\s*(\\+)"(?!\$\{)([^\\"\n«»]*(?:(?:\\+(?![\\"])|(?:\1\1\\\\)*\1\1\\")[^\\"\n«»]*)*(?:\1\1\\\\)*)\1"`,
+      'gid',
+    ),
+    validate: (m) => m.length >= 6,
+  },
+  {
+    type: 'SECRET',
     name: 'secret-assignment',
     confidence: 0.85,
     group: 1,
     re: new RegExp(
-      `${SECRET_KEY}["']?\\s*[:=]\\s*(?![$"'\`]|process\\.env\\b|(?:string|number|boolean|undefined|null|unknown|true|false|any|never|void)\\b)([^\\s"'\`,;«»(){}<>\\[\\]]{6,})(?![\\w.(])`,
+      `${SECRET_KEY}(?:\\\\*["'])?\\s*[:=]\\s*(?!\\$|\\\\*["'\`]|process\\.env\\b|(?:string|number|boolean|undefined|null|unknown|true|false|any|never|void)\\b)([^\\s"'\`,;«»(){}<>\\[\\]]{6,})(?![\\w.(])`,
       'gid',
     ),
   },
