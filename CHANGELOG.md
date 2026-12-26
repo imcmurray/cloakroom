@@ -15,6 +15,7 @@ versions may include breaking changes.
 - Parallel Claude Code hooks take turns on the session bridge through a lock file (`<bridge>.lock`), so every decoy they emit restores. A lock left by a stopped hook is recovered; a hook that cannot get the lock before its deadline withholds the output or denies the call.
 - `cloak wrap` starts the wrapped command without any `CLOAK_*` environment variable; the rest of the environment is passed on. Hooks inside a wrapped Claude Code need their packs from `--pack`.
 - Secret assignments inside escaped JSON (`\"password\":\"…\"`, at any escaping depth) are detected; only the value is replaced.
+- Hostname, email and connection-string detection takes time proportional to the input length on long runs of dots, hyphens and short labels; what is detected is unchanged.
 
 ## [0.4.3] — 2026-10-26
 

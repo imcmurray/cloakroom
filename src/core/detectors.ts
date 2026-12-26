@@ -11,7 +11,8 @@ interface DetectorDef {
   re: RegExp; // MUST be global
   confidence: number;
   validate?: (m: string) => boolean;
-  /** Replace only this capture group (needs the `d` flag), e.g. the value in `password=…`. */
+  /** Replace only this capture group (needs the `d` flag), e.g. the value in `password=…`.
+   *  A match where the group did not take part only moves the scan forward. */
   group?: number;
 }
 
@@ -53,6 +54,15 @@ function IPV6_RE(): RegExp {
 
 // Key names that introduce a secret value in `key: value` / `key=value` text.
 const SECRET_KEY = '(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)';
+
+// The email, website and uri-password patterns are `\b(?:(wanted)|whole run)`.
+// The second branch steps over a run that holds no match, so each run is read a
+// fixed number of times. Group 1 is set only when the first branch matched.
+const HOST_LABEL = '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?';
+const HOST_TLD = '(?:com|org|net|edu|io|co|us|uk|ca|gov|mil|info|biz|dev|app|courts|uscourts\\.gov)';
+const WEBSITE = `(?:www\\.)?(?:${HOST_LABEL}\\.)+${HOST_TLD}\\b`;
+// The last part starts with a letter or digit, so `b.com` in `a.-b.com` is still reached.
+const HOST_RUN = `(?=[a-z0-9])(?:${HOST_LABEL}\\.)*(?:[a-z0-9][a-z0-9-]*)?`;
 
 // Order matters only for readability; confidence drives conflict resolution.
 const DETECTORS: DetectorDef[] = [
@@ -124,9 +134,9 @@ const DETECTORS: DetectorDef[] = [
   },
   // Password in URI userinfo: postgres://user:PASSWORD@host. Outranks EMAIL,
   // which would otherwise claim `PASSWORD@host` and leave the shape garbled.
-  { type: 'SECRET', name: 'uri-password', confidence: 0.96, group: 1, re: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:([^\s@/]+)@/gid },
+  { type: 'SECRET', name: 'uri-password', confidence: 0.96, group: 1, re: /\b(?:[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:([^\s@/]+)@|[a-z][a-z0-9+.-]*)/gid },
   { type: 'UUID', name: 'uuid', confidence: 0.9, re: /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g },
-  { type: 'EMAIL', name: 'email', confidence: 0.95, re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g },
+  { type: 'EMAIL', name: 'email', confidence: 0.95, group: 1, re: /\b(?:([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b)|[A-Za-z0-9._%+-]+)/gd },
   { type: 'IPV4', name: 'ipv4', confidence: 0.9, re: /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g },
   {
     type: 'IPV6',
@@ -151,7 +161,8 @@ const DETECTORS: DetectorDef[] = [
     type: 'HOSTNAME',
     name: 'website',
     confidence: 0.62,
-    re: /\b(?:www\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|io|co|us|uk|ca|gov|mil|info|biz|dev|app|courts|uscourts\.gov)\b/gi,
+    group: 1,
+    re: new RegExp(`\\b(?:(${WEBSITE})|${HOST_RUN})`, 'gid'),
     validate: (m) => /[a-z]/i.test(m) && !/^\d+\./.test(m),
   },
   { type: 'PATH', name: 'win-path', confidence: 0.6, re: /\b[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\?)+/g },
@@ -164,9 +175,10 @@ function runDetector(text: string, d: DetectorDef): RawMatch[] {
   d.re.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = d.re.exec(text)) !== null) {
+    if (m.index === d.re.lastIndex) d.re.lastIndex++; // zero-width guard
+    if (d.group && m[d.group] === undefined) continue;
     const value = d.group ? m[d.group] : m[0];
     const start = d.group ? m.indices![d.group]![0] : m.index;
-    if (m.index === d.re.lastIndex) d.re.lastIndex++; // zero-width guard
     if (d.validate && !d.validate(value)) continue;
     out.push({ type: d.type, value, start, end: start + value.length, confidence: d.confidence, detector: d.name });
   }
