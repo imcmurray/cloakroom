@@ -32,7 +32,7 @@ export interface RawMatch {
   value: string;
   start: number;
   end: number;
-  /** 0..1 — used to break ties when matches overlap. */
+  /** 0..1 — ranks overlapping matches (span length ranks the span-keeping types). */
   confidence: number;
   detector: string;
 }

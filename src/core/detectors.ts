@@ -1,6 +1,7 @@
-// Pattern detectors. Each yields RawMatch[]; the engine resolves overlaps.
+// Pattern detectors. Each yields RawMatch[]; resolveOverlaps() combines them.
 // Ordering note: high-specificity detectors (AWS key, JWT, UUID) get higher
-// confidence than greedy generic ones (HASH, PATH) so they win ties.
+// confidence than greedy generic ones (HASH, PATH) so they win overlaps; secrets,
+// URLs, keys, JWTs and custom terms keep their whole span.
 
 import type { EntityType, RawMatch, CustomTerm } from './types';
 
@@ -248,23 +249,142 @@ export function detectAll(text: string, customTerms: CustomTerm[] = []): RawMatc
   return matches;
 }
 
+/** `detector` value of a match that covers the leftover part of an overlapped match. */
+export const OVERLAP_REMAINDER = 'overlap-remainder';
+
+/** Types that keep their whole span when other matches overlap them (custom terms do too). */
+const SPAN_KEEPING = new Set<EntityType>(['SECRET', 'URL', 'API_KEY', 'JWT', 'PRIVATE_KEY']);
+
+/** Types whose leftover parts are covered in full, punctuation included (custom terms too). */
+const COVERED_IN_FULL = new Set<EntityType>(['SECRET', 'API_KEY', 'JWT', 'PRIVATE_KEY']);
+
+interface Candidate {
+  match: RawMatch;
+  spanKeeping: boolean;
+}
+
+/** Confidence, then longer span, then earlier start. */
+function byConfidence(a: Candidate, b: Candidate): number {
+  const x = a.match;
+  const y = b.match;
+  return y.confidence - x.confidence || y.end - y.start - (x.end - x.start) || x.start - y.start;
+}
+
+/** Longer span, then confidence, then earlier start. */
+function byLength(a: Candidate, b: Candidate): number {
+  const x = a.match;
+  const y = b.match;
+  return y.end - y.start - (x.end - x.start) || y.confidence - x.confidence || x.start - y.start;
+}
+
+/** Claim the match's span if no character of it is claimed yet. */
+function claim(claimed: Uint8Array, m: RawMatch): boolean {
+  if (claimed.subarray(m.start, m.end).includes(1)) return false;
+  claimed.fill(1, m.start, m.end);
+  return true;
+}
+
+/** The remainder match for `[start, end)` of `owner`, or null if nothing there needs cover. */
+function remainder(owner: RawMatch, start: number, end: number): RawMatch | null {
+  let value = owner.value.slice(start - owner.start, end - owner.start);
+  if (!COVERED_IN_FULL.has(owner.type) && owner.detector !== 'custom-term') {
+    // Leading schemes and separators stay readable (`@host`, `http://`).
+    value = value.replace(/^https?:\/\//i, '').replace(/^[^\p{L}\p{N}]+/u, '');
+  }
+  if (!value) return null;
+  return {
+    type: owner.type,
+    value,
+    start: end - value.length,
+    end,
+    confidence: owner.confidence,
+    detector: OVERLAP_REMAINDER,
+  };
+}
+
 /**
- * Resolve overlaps: prefer higher confidence, then longer span, then earlier start.
- * Greedy interval selection over a sorted list.
+ * Turn detector matches into sorted, non-overlapping ones that together cover
+ * what the input matches covered.
+ *
+ * - Matches with the same span collapse to the most confident one.
+ * - Whitelisted matches that win by confidence → length → start claim first.
+ * - Span-keeping matches (secrets, URLs, keys, JWTs, custom terms) are taken
+ *   next, longest first; then all others by confidence → length → start.
+ * - What a dropped match covers that nothing else claimed becomes a remainder
+ *   match (`OVERLAP_REMAINDER`).
+ *
+ * Whitelisted winners are included in the result; the caller filters them out.
  */
-export function resolveOverlaps(matches: RawMatch[]): RawMatch[] {
-  const sorted = [...matches].sort(
-    (a, b) => b.confidence - a.confidence || b.end - b.start - (a.end - a.start) || a.start - b.start,
-  );
+export function resolveOverlaps(matches: RawMatch[], whitelist: ReadonlySet<string> = new Set()): RawMatch[] {
+  const spans = new Map<string, Candidate>();
+  let size = 0;
+  for (const m of matches) {
+    size = Math.max(size, m.end);
+    const key = `${m.start}:${m.end}`;
+    const keeps = SPAN_KEEPING.has(m.type) || m.detector === 'custom-term';
+    const same = spans.get(key);
+    if (!same) {
+      spans.set(key, { match: m, spanKeeping: keeps });
+      continue;
+    }
+    if (m.confidence > same.match.confidence) same.match = m;
+    same.spanKeeping ||= keeps;
+  }
+  const candidates = [...spans.values()];
+
   // Track claimed characters instead of testing each candidate against every
   // match already taken: that was quadratic, and a 60k-match log took 10 s —
   // long enough to push a Claude Code hook past its timeout.
-  const claimed = new Uint8Array(matches.reduce((max, m) => Math.max(max, m.end), 0));
+  const claimed = new Uint8Array(size);
   const taken: RawMatch[] = [];
-  for (const m of sorted) {
-    if (claimed.subarray(m.start, m.end).includes(1)) continue;
-    claimed.fill(1, m.start, m.end);
-    taken.push(m);
+
+  const whitelisted = new Set<Candidate>();
+  if (whitelist.size > 0) {
+    const occupied = new Uint8Array(size);
+    for (const c of [...candidates].sort(byConfidence)) {
+      if (!claim(occupied, c.match) || !whitelist.has(c.match.value)) continue;
+      claimed.fill(1, c.match.start, c.match.end);
+      taken.push(c.match);
+      whitelisted.add(c);
+    }
+  }
+
+  const terms = new Uint8Array(size);
+  for (const m of matches) {
+    if (m.detector === 'custom-term') terms.fill(1, m.start, m.end);
+  }
+
+  const rest = candidates.filter((c) => !whitelisted.has(c));
+  const ordered = [
+    ...rest.filter((c) => c.spanKeeping).sort(byLength),
+    ...rest.filter((c) => !c.spanKeeping).sort(byConfidence),
+  ];
+  const dropped: RawMatch[] = [];
+  for (const { match: m } of ordered) {
+    if (whitelist.has(m.value)) {
+      // A custom term inside a whitelisted value is still replaced.
+      const holdsTerm = m.detector !== 'custom-term' && terms.subarray(m.start, m.end).includes(1);
+      if (!holdsTerm && claim(claimed, m)) taken.push(m);
+    } else if (claim(claimed, m)) {
+      taken.push(m);
+    } else {
+      dropped.push(m);
+    }
+  }
+
+  // Each unclaimed run belongs to the first dropped match that reaches it.
+  for (const m of dropped) {
+    let pos = m.start;
+    while (pos < m.end) {
+      if (claimed[pos]) {
+        pos++;
+        continue;
+      }
+      const start = pos;
+      while (pos < m.end && !claimed[pos]) claimed[pos++] = 1;
+      const left = remainder(m, start, pos);
+      if (left) taken.push(left);
+    }
   }
   return taken.sort((a, b) => a.start - b.start);
 }

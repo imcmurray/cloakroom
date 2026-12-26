@@ -1,6 +1,6 @@
 // The sanitize / desanitize engine. Pure & synchronous; safe for a Web Worker.
 
-import { detectAll, resolveOverlaps } from './detectors';
+import { detectAll, OVERLAP_REMAINDER, resolveOverlaps } from './detectors';
 import { generateRealistic, widenDecoy } from './generators';
 import type {
   AuditItem,
@@ -53,8 +53,10 @@ export class CloakroomEngine {
     // WIN their span — removing them first would hand their territory to
     // lower-confidence overlapping detectors (e.g. the boundary-less PHONE
     // regex nibbling digits out of a whitelisted UUID). Whitelist means
-    // "detected but never replaced", not "never detected".
-    matches = resolveOverlaps(matches);
+    // "detected but never replaced", not "never detected". The resolver takes
+    // the whitelist so the text around a whitelisted value inside a larger
+    // match is still covered.
+    matches = resolveOverlaps(matches, whitelist);
     matches = matches.filter((m) => !whitelist.has(m.value));
 
     // original -> placeholder (consistency cache, keyed by type+value)
@@ -120,7 +122,9 @@ export class CloakroomEngine {
     used: Set<string>,
     counters: Map<EntityType, number>,
   ): string {
-    if (mode === 'token') {
+    // Remainders always get a token: they can be a character or two long, and a
+    // decoy that short could occur elsewhere in the text and break restoring.
+    if (mode === 'token' || m.detector === OVERLAP_REMAINDER) {
       const n = (counters.get(m.type) ?? 0) + 1;
       counters.set(m.type, n);
       return `«${m.type}_${n}»`;

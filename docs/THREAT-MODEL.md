@@ -45,7 +45,7 @@
 ## Edge cases handled / to handle
 
 - **Repeated values** → one consistent decoy (done). Consistency comes from the mapping: within a call, and across calls via a prior mapping.
-- **Overlapping matches** (e.g. an email inside a URL) → confidence-ranked greedy resolution (done).
+- **Overlapping matches** (e.g. an email inside a URL) → the whole overlapped text is covered; longer secrets and URLs keep their span, and whitelisted values stay readable (done).
 - **Nested structures** (JSON/YAML/CSV) → MVP treats as text; Phase 3 adds structure-aware passes so keys aren't mangled and only values are swapped.
 - **Very large inputs** → run detection in a Web Worker, chunk by lines with overlap windows, stream results; cap localStorage and prompt for bridge-file export instead.
 - **Ambiguous low-confidence hits** (generic phone/hash) → surfaced as *suggestions* in the audit panel rather than auto-applied above the confidence floor.
