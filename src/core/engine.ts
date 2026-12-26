@@ -35,12 +35,13 @@ function mapKey(type: EntityType, value: string): string {
 export class CloakroomEngine {
   /**
    * Replace detected sensitive values with consistent placeholders.
-   * Same input value → same placeholder (relationships preserved).
+   * Same input value → same placeholder (relationships preserved) within a call,
+   * and across calls when the earlier mapping is passed as `priorMapping`.
    */
   sanitize(text: string, opts: SanitizeOptions = {}): SanitizeResult {
     const mode = opts.mode ?? 'realistic';
     const minConf = opts.minConfidence ?? 0.5;
-    const seed = opts.seed ?? 0;
+    const seed = opts.seed;
     const whitelist = new Set(opts.whitelist ?? []);
 
     let matches = detectAll(text, opts.customTerms ?? []).filter((m) => m.confidence >= minConf);
@@ -115,7 +116,7 @@ export class CloakroomEngine {
   private makePlaceholder(
     m: RawMatch,
     mode: 'realistic' | 'token',
-    seed: number,
+    seed: number | undefined,
     used: Set<string>,
     counters: Map<EntityType, number>,
   ): string {
@@ -130,7 +131,10 @@ export class CloakroomEngine {
     // a Claude Code hook that means a timeout and the raw output going through.
     let candidate = generateRealistic(m.type, m.value, seed);
     for (let salt = 1; salt <= MAX_REROLLS && (used.has(candidate) || candidate === m.value); salt++) {
-      candidate = generateRealistic(m.type, m.value + '#' + salt, seed);
+      candidate =
+        seed === undefined
+          ? generateRealistic(m.type, m.value)
+          : generateRealistic(m.type, m.value + '#' + salt, seed);
     }
     // Pool exhausted: widen with a per-type counter, which always terminates.
     const base = candidate;

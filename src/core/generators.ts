@@ -1,4 +1,4 @@
-// Deterministic, format-preserving fake generators.
+// Random, format-preserving fake generators.
 //
 // KEY INSIGHT: we draw fakes from ranges that are RESERVED for documentation /
 // testing, so the output is realistic enough for an LLM to reason about, yet
@@ -9,11 +9,37 @@
 //   - SSN:   area 900-999 (never issued by the SSA)
 //   - Card:  Luhn-valid test BIN 4000 (Visa test space)
 //
-// Determinism: same (type, original, seed) → same fake, so a value that appears
-// twice maps to one placeholder even without the cache. Pure functions, no crypto
-// randomness needed — these are decoys, not secrets.
+// Randomness: decoys are drawn from crypto.getRandomValues, independently of the
+// original value, so a decoy carries no information about what it replaces.
+// Consistency (the same value → the same decoy) comes from the engine's mapping,
+// within a call and, via priorMapping, across calls. An explicit numeric seed
+// switches to a repeatable generator; it exists for tests.
 
 import type { EntityType } from './types';
+
+const POOL_WORDS = 256;
+let pool: Uint32Array | null = null;
+let poolPos = POOL_WORDS;
+
+/**
+ * A () => number in [0, 1) backed by globalThis.crypto.getRandomValues. Words are
+ * pooled and the buffer is refilled on demand. Throws if the API is unavailable
+ * (there is deliberately no weaker fallback).
+ */
+export function cryptoRng(): () => number {
+  const c = (globalThis as { crypto?: { getRandomValues?: (a: Uint32Array) => Uint32Array } }).crypto;
+  if (!c || typeof c.getRandomValues !== 'function') {
+    throw new Error('crypto.getRandomValues is unavailable; cannot generate random decoys');
+  }
+  return () => {
+    if (pool === null || poolPos >= POOL_WORDS) {
+      pool = pool ?? new Uint32Array(POOL_WORDS);
+      c.getRandomValues!(pool);
+      poolPos = 0;
+    }
+    return pool[poolPos++] / 4294967296;
+  };
+}
 
 function xfnv1a(str: string): number {
   let h = 0x811c9dc5;
@@ -104,9 +130,12 @@ export function isLikelyDecoy(type: EntityType, value: string): boolean {
   }
 }
 
-/** Produce a realistic, reserved-range fake for a given match. */
-export function generateRealistic(type: EntityType, original: string, seed = 0): string {
-  const rng = rngFor(type, original, seed);
+/**
+ * Produce a realistic, reserved-range fake for a given match.
+ * seed undefined → drawn from crypto.getRandomValues; a number → repeatable.
+ */
+export function generateRealistic(type: EntityType, original: string, seed?: number): string {
+  const rng = seed === undefined ? cryptoRng() : rngFor(type, original, seed);
   switch (type) {
     case 'IPV4': {
       const blocks = ['192.0.2', '198.51.100', '203.0.113'];

@@ -171,7 +171,7 @@ recordings — auditability is the trust story, all the way down.
 ## How it works
 
 1. **Detection** (`src/core/detectors.ts`): a confidence-ranked detector set (regex + validators — Luhn for cards, area rules for SSNs, federal CM/ECF case numbers) plus user-declared terms at confidence 1.0; overlaps resolved by highest confidence → longest span → earliest start.
-2. **Consistent replacement** (`src/core/engine.ts`): the same original always yields the same decoy — relationships in the text survive the swap — and a prior mapping can be seeded so consistency holds across calls, files, and whole sessions.
+2. **Consistent replacement** (`src/core/engine.ts`): decoys are drawn at random (`crypto.getRandomValues`); a repeated value gets one decoy within a call — so relationships in the text survive the swap — and a prior mapping carries decoys across calls, files, and whole sessions.
 3. **Reversal** (`src/core/engine.ts`): single-pass, longest-first alternation, so a restored value that happens to contain another placeholder is never re-substituted; `reverseGaps()` reports anything the model dropped or paraphrased.
 4. **Bridge file** (`src/core/crypto.ts`): mapping → PBKDF2-SHA256 (600k iterations) → AES-256-GCM; a wrong passphrase fails the auth tag, tamper-evident.
 

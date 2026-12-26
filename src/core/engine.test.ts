@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { engine } from './engine';
+import { generateRealistic } from './generators';
 import { encryptBridge, decryptBridge } from './crypto';
 
 const SAMPLE = `
@@ -170,5 +174,105 @@ describe('CloakroomEngine', () => {
     const back = await decryptBridge(blob, 'correct horse battery staple');
     expect(back.mapping).toEqual(r.mapping);
     await expect(decryptBridge(blob, 'wrong passphrase')).rejects.toThrow();
+  });
+});
+
+describe('random decoys', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('decoys vary between calls without a seed', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 50; i++) {
+      const v = generateRealistic('SSN', '521-22-1234');
+      expect(v).toMatch(/^9\d{2}-\d{2}-\d{4}$/);
+      seen.add(v);
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('separate sanitize calls give different SSN placeholders without a seed', () => {
+    const seen = new Set<string>();
+    for (let i = 0; i < 50; i++) {
+      const r = engine.sanitize('ssn 521-22-1234');
+      const m = r.mapping.find((e) => e.original === '521-22-1234');
+      expect(m).toBeDefined();
+      seen.add(m!.placeholder);
+    }
+    expect(seen.size).toBeGreaterThan(1);
+  });
+
+  it('a decoy cannot be regenerated from its original', () => {
+    const candidates: string[] = ['521-22-1234'];
+    for (let i = 0; i < 120; i++) {
+      const a = String(100 + ((i * 37) % 800));
+      const b = String(10 + ((i * 13) % 80));
+      const c = String(1000 + ((i * 71) % 8000));
+      candidates.push(`${a}-${b}-${c}`);
+    }
+    expect(candidates.length).toBeGreaterThanOrEqual(100);
+    let matches = 0;
+    for (let i = 0; i < 20; i++) {
+      const r = engine.sanitize('ssn 521-22-1234');
+      const decoy = r.mapping.find((e) => e.original === '521-22-1234')!.placeholder;
+      let hit = false;
+      for (const c of candidates) {
+        for (const s of [0, 1, 2]) {
+          if (generateRealistic('SSN', c, s) === decoy && c === '521-22-1234') hit = true;
+        }
+      }
+      if (hit) matches++;
+    }
+    expect(matches).toBeLessThanOrEqual(1);
+  });
+
+  it('a repeated value gets one placeholder within a call', () => {
+    const r = engine.sanitize('from 10.1.2.3 then 10.1.2.3 again');
+    const entries = r.mapping.filter((m) => m.type === 'IPV4');
+    expect(entries).toHaveLength(1);
+    expect(entries[0].count).toBe(2);
+    expect(r.sanitized.split(entries[0].placeholder)).toHaveLength(3);
+  });
+
+  it('priorMapping carries a decoy across calls without a seed', () => {
+    for (let i = 0; i < 10; i++) {
+      const first = engine.sanitize('host 10.1.2.3 up');
+      const ph = first.mapping.find((m) => m.original === '10.1.2.3')!.placeholder;
+      const second = engine.sanitize('again 10.1.2.3 and 10.9.9.9', { priorMapping: first.mapping });
+      expect(second.sanitized).toContain(ph);
+      expect(second.mapping.filter((m) => m.original === '10.1.2.3')).toHaveLength(1);
+    }
+  });
+
+  it('a given seed makes output repeatable, including seed 0', () => {
+    for (const seed of [7, 0]) {
+      const a = engine.sanitize(SAMPLE, { seed });
+      const b = engine.sanitize(SAMPLE, { seed });
+      expect(b.sanitized).toEqual(a.sanitized);
+      expect(b.mapping).toEqual(a.mapping);
+    }
+  });
+
+  it('round-trips the sample without a seed', () => {
+    const r = engine.sanitize(SAMPLE);
+    expect(engine.desanitize(r.sanitized, r.mapping)).toBe(SAMPLE);
+  });
+
+  it('throws without crypto.getRandomValues unless token mode or a seed is used', () => {
+    vi.stubGlobal('crypto', undefined);
+    expect(() => engine.sanitize('ssn 521-22-1234')).toThrow(/crypto\.getRandomValues/);
+    expect(() => engine.sanitize('ssn 521-22-1234', { mode: 'token' })).not.toThrow();
+    expect(() => engine.sanitize('ssn 521-22-1234', { seed: 1 })).not.toThrow();
+  });
+
+  it('core sources import no Node APIs', () => {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith('.ts') || f.endsWith('.test.ts')) continue;
+      const src = readFileSync(join(dir, f), 'utf8');
+      expect(src, f).not.toContain("from 'node:");
+      expect(src, f).not.toContain('require(');
+    }
   });
 });

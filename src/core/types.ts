@@ -76,7 +76,11 @@ export interface SanitizeOptions {
   customTerms?: CustomTerm[];
   /** Drop matches below this confidence. Default 0.5. */
   minConfidence?: number;
-  /** Deterministic fakes across runs. Default derives from content. */
+  /**
+   * Omitted (the default): realistic decoys are drawn from `crypto.getRandomValues`.
+   * Giving a seed makes output repeatable and exists for tests; decoys are then a
+   * function of the original value and the seed.
+   */
   seed?: number;
   /**
    * Existing mapping to build on. Any original already present keeps its exact

@@ -6,6 +6,9 @@ versions may include breaking changes.
 
 ## [Unreleased]
 
+### Changed
+- Realistic decoys are drawn from `crypto.getRandomValues` instead of being derived from the original value. A repeated value keeps its decoy within one call and across calls via `priorMapping`; `SanitizeOptions.seed` still gives repeatable output for tests. The web app keeps a document's existing decoys when it re-sanitizes.
+
 ## [0.4.3] — 2026-10-26
 
 ### Security

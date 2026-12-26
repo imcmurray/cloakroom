@@ -24,7 +24,7 @@
 1. **Malicious/compromised server swaps in exfiltrating JS.** This is the hardest threat for any "client-side" web tool. Mitigations: ship as a self-hostable static bundle; publish a **Subresource Integrity** manifest and reproducible builds; offer the **PWA/offline** mode (updates wait for the user's *Update now*, so a new deploy never swaps itself into a running app; it is not a version pin, since the browser installs a waiting update once every app window is closed) and **browser extension** (extensions are reviewed and version-pinned, dramatically shrinking this surface); strict CSP with `connect-src 'none'` (or `'self'` only) so injected code can't phone home. Document that maximum assurance = self-host or extension.
 2. **Mapping leakage at rest.** Mapping is in-memory by default; persistence is opt-in and always encrypted (bridge files, and the browser's session-restore — passphrase-derived key held only in memory, 7-day auto-expiry, one-click panic clear, shipped).
 3. **Wrong/partial sanitization (false negatives).** A missed secret is the worst failure. Mitigations: conservative high-recall detectors, an always-visible **audit panel** showing exactly what was replaced (masked), a manual select-to-redact tool, and a pre-copy "looks-unsanitized?" scan that warns on residual high-entropy strings.
-4. **Reversal ambiguity / cascade substitution.** Solved structurally by single-pass longest-first alternation reversal (see `engine.ts`), unique-decoy enforcement, and consistent per-value mapping.
+4. **Reversal ambiguity / cascade substitution.** Solved structurally by single-pass longest-first alternation reversal (see `engine.ts`), unique-decoy enforcement, and consistent per-value mapping. Decoys are drawn from `crypto.getRandomValues` independently of the original, so a decoy carries no information about the value it replaces; consistency comes only from the mapping.
 5. **Decoy mistaken for real data downstream.** Reserved/test ranges (RFC 5737/2606, area-900 SSN, test BIN) make decoys identifiable as non-real, reducing the chance someone acts on a fake IP/card.
 6. **Context loss in AI responses.** The model may paraphrase, translate, or drop a placeholder so reversal can't re-anchor it. `reverseGaps()` flags placeholders absent from the response; UI warns the user which items couldn't be restored. `token` mode reduces (not eliminates) this; realistic mode keeps decoys "echoable."
 7. **Side channels.** No analytics by default; no third-party scripts; clipboard and file reads stay local. Telemetry, if ever added, is opt-in aggregate counts with no content.
@@ -44,7 +44,7 @@
 
 ## Edge cases handled / to handle
 
-- **Repeated values** → one consistent decoy (done).
+- **Repeated values** → one consistent decoy (done). Consistency comes from the mapping: within a call, and across calls via a prior mapping.
 - **Overlapping matches** (e.g. an email inside a URL) → confidence-ranked greedy resolution (done).
 - **Nested structures** (JSON/YAML/CSV) → MVP treats as text; Phase 3 adds structure-aware passes so keys aren't mangled and only values are swapped.
 - **Very large inputs** → run detection in a Web Worker, chunk by lines with overlap windows, stream results; cap localStorage and prompt for bridge-file export instead.

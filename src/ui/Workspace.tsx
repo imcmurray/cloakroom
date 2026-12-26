@@ -9,7 +9,7 @@
 
 import { useEffect, useMemo, useState, type CSSProperties, type SyntheticEvent } from 'react';
 import { useCloakroom } from './useCloakroom';
-import { decideSelectionAction, segmentizeSanitized } from './review';
+import { decideSelectionAction, keepPresent, priorForResanitize, segmentizeSanitized } from './review';
 import type { CustomTerm, EntityType, MappingEntry, RestoreSegment, SanitizeResult } from '../core/types';
 import type { DocSnapshot } from './session';
 import { Pane } from './Pane';
@@ -104,11 +104,14 @@ export function Workspace({
   const selAction = useMemo(() => (sel !== null ? decideSelectionAction(sel, mapping) : null), [sel, mapping]);
 
   async function runSanitizeWith(termsStr: string, wlStr: string, quiet = false) {
-    const res = await sanitize(original, {
+    const wl = wlStr.split('\n').map((s) => s.trim()).filter(Boolean);
+    const raw = await sanitize(original, {
       mode,
       customTerms: parseTerms(termsStr),
-      whitelist: wlStr.split('\n').map((s) => s.trim()).filter(Boolean),
+      whitelist: wl,
+      priorMapping: priorForResanitize(result?.mapping, mode, wl),
     });
+    const res = keepPresent(raw);
     setResult(res);
     setRestored('');
     setSegments([]);

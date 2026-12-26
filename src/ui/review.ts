@@ -7,7 +7,39 @@
 // can't be restored and silently breaks occurrence consistency. Every change
 // goes through the engine as a term or whitelist entry instead.
 
-import type { MappingEntry } from '../core/types';
+import type { MappingEntry, SanitizeResult } from '../core/types';
+
+/**
+ * Mapping to pass as priorMapping when re-sanitizing a document, so values that
+ * already have a decoy keep it. Token mode starts fresh; in realistic mode,
+ * whitelisted originals and token-shaped placeholders are not carried. Entries
+ * are copied with count 0 so counts reflect only the new text.
+ */
+export function priorForResanitize(
+  prev: MappingEntry[] | undefined,
+  mode: 'realistic' | 'token',
+  whitelist: string[],
+): MappingEntry[] {
+  if (!prev || prev.length === 0 || mode === 'token') return [];
+  const wl = new Set(whitelist);
+  return prev
+    .filter((e) => !wl.has(e.original) && !/^«[A-Z_]+_\d+»$/.test(e.placeholder))
+    .map((e) => ({ ...e, count: 0 }));
+}
+
+/**
+ * Drop mapping entries with count 0 (carried from priorMapping but absent from
+ * this text) and audit items whose placeholder is not in the kept mapping.
+ */
+export function keepPresent(res: SanitizeResult): SanitizeResult {
+  const mapping = res.mapping.filter((e) => e.count > 0);
+  const kept = new Set(mapping.map((e) => e.placeholder));
+  return {
+    ...res,
+    mapping,
+    audit: res.audit.filter((a) => kept.has(a.placeholder)),
+  };
+}
 
 export interface SanitizedSegment {
   text: string;
