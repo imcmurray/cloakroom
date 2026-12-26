@@ -13,7 +13,8 @@ Full explanation and trade-offs: [`../../docs/CLAUDE-CODE.md`](../../docs/CLAUDE
   images for being binary.
 - `settings.transparent.json` — **transparent profile**. `PostToolUse` sanitizes
   `Read`/`Bash`/`Grep` output into decoys before the model sees it; `PreToolUse`
-  restores real values before a `Write`/`Edit` hits disk. The "magic" mode — see the
+  restores real values before a `Write`/`Edit` hits disk (some writes ask for approval
+  first). The "magic" mode — see the
   doc for its sharp edges (needs `$CLOAK_SESSION_BRIDGE` + `$CLOAK_PASS`; scope away
   from source edits).
 - `commands/cloak-sanitize.md` — a `/cloak-sanitize` slash command for the

@@ -11,7 +11,9 @@ import {
   hookFailure,
   hookFailClosed,
   runHookMode,
+  MAX_SILENT_RESTORES,
 } from './commands';
+import { loadSessionMapping, saveSessionMapping } from './session';
 import { EXIT_MARKER, rewriteForExitCode } from './exitcode';
 
 // Real implementation, wrapped so one test can make it throw.
@@ -134,6 +136,230 @@ describe('hook restore (PreToolUse)', () => {
   it('no-ops on tool_input with no restorable text fields', async () => {
     expect(await hookRestore({ tool_name: 'Glob', tool_input: { pattern: '*.ts' } })).toBeNull();
   });
+
+  const sanitizeText = async (text: string): Promise<string> => {
+    const res = await hookSanitize({ tool_name: 'Bash', tool_response: { stdout: text, stderr: '' } });
+    return (res as any).hookSpecificOutput.updatedToolOutput.stdout as string;
+  };
+  const seed = async (entries: Array<[string, string, string]>): Promise<void> => {
+    const path = process.env.CLOAK_SESSION_BRIDGE!;
+    const { crypto: sc } = await loadSessionMapping(path, process.env.CLOAK_PASS!);
+    await saveSessionMapping(
+      path,
+      sc,
+      entries.map(([type, original, placeholder]) => ({ type: type as any, original, placeholder, count: 1 })),
+    );
+  };
+  const restore = async (tool_input: Record<string, unknown>, tool_name = 'Write'): Promise<any> =>
+    ((await hookRestore({ tool_name, tool_input })) as any)?.hookSpecificOutput ?? null;
+  const write = (content: string): Promise<any> => restore({ file_path: '/tmp/x', content });
+
+  const RESERVED_HOSTS = ['192.0.2', '198.51.100', '203.0.113'].flatMap((net) =>
+    Array.from({ length: 254 }, (_, i) => `${net}.${i + 1}`),
+  );
+  const privateIps = (n: number): string[] => Array.from({ length: n }, (_, i) => `10.20.30.${i + 1}`);
+
+  it('AC1/AC2: asks when a decoy is written among all 762 reserved hosts; reason has types and counts only', async () => {
+    const decoy = await sanitizeText('10.9.9.9');
+    expect(RESERVED_HOSTS).toContain(decoy);
+    const out = await write(RESERVED_HOSTS.join('\n'));
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.updatedInput.content).toContain('10.9.9.9');
+    expect(out.updatedInput.file_path).toBe('/tmp/x');
+    const reason = out.permissionDecisionReason as string;
+    expect(reason).toContain('IPV4');
+    expect(reason).toMatch(/\b761\b/);
+    expect(reason).not.toContain('10.9.9.9');
+    expect(reason).not.toContain('/tmp/x');
+    // no dotted quad at all: neither originals nor any of the 762 addresses
+    expect(reason).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+  });
+
+  it.each(['x', '_', '9', '%0a', '\\n', ''])('asks for a list of reserved hosts whatever joins them (%j)', async (join) => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.40']]);
+    const out = await write(join + RESERVED_HOSTS.join(join));
+    expect(out.updatedInput.content).toContain('10.9.9.9');
+    expect(out.permissionDecision).toBe('ask');
+  });
+
+  it.each([
+    ['PERSON', 'Pat Example', 'Alex Chen', 'Riley Kim'],
+    ['ORG', 'Real Org', 'Globex', 'Hooli'],
+    ['CASE_NAME', 'A v. B', 'Chen v. Kim', 'Patel v. Novak'],
+    ['HOSTNAME', 'db.internal', 'acme.example.com', 'umbra.example.net'],
+    ['EMAIL', 'a@b.co', 'alex.chen@example.com', 'riley.kim@example.org'],
+    ['PHONE', '801-555-7788', '(801) 555-0142', '(385) 555-0117'],
+  ])('asks when a %s decoy is written next to another listed value', async (type, original, decoy, other) => {
+    await seed([[type, original, decoy]]);
+    expect((await write(`x${decoy}x`)).permissionDecision).toBeUndefined();
+    const out = await write(`x${decoy}x${other}x`);
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.permissionDecisionReason).not.toContain(other);
+  });
+
+  it('AC3: a single decoy in ordinary text restores without a prompt', async () => {
+    const decoy = await sanitizeText('10.9.9.9');
+    const out = await write(`server = ${decoy}\nport = 8080\n`);
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput.content).toBe('server = 10.9.9.9\nport = 8080\n');
+  });
+
+  it('AC4: 26 distinct values ask, and the reason carries no original or decoy', async () => {
+    const originals = privateIps(26);
+    const decoyed = await sanitizeText(originals.join('\n'));
+    const decoys = decoyed.split('\n');
+    expect(new Set(decoys).size).toBe(26);
+    const out = await write(decoyed);
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.updatedInput.content).toBe(originals.join('\n'));
+    const reason = out.permissionDecisionReason as string;
+    expect(reason).toMatch(/\b26\b/);
+    expect(reason).toContain('IPV4');
+    expect(reason).toContain('25');
+    for (const v of [...originals, ...decoys]) expect(reason).not.toContain(v);
+  });
+
+  it('AC5: exactly 25 distinct values restore without a prompt', async () => {
+    const originals = privateIps(25);
+    const out = await write(await sanitizeText(originals.join('\n')));
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput.content).toBe(originals.join('\n'));
+  });
+
+  it('AC5: one decoy repeated 30 times restores without a prompt', async () => {
+    const decoy = await sanitizeText('10.9.9.9');
+    const out = await write(Array(30).fill(decoy).join('\n'));
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput.content).toBe(Array(30).fill('10.9.9.9').join('\n'));
+  });
+
+  it('counts distinct values across old_string and new_string together, once each', async () => {
+    const originals = privateIps(26);
+    const decoys = (await sanitizeText(originals.join('\n'))).split('\n');
+    const edit = (a: string[], b: string[]) =>
+      restore({ file_path: '/tmp/x', old_string: a.join('\n'), new_string: b.join('\n') }, 'Edit');
+    // the same 25 in both fields is still 25
+    expect((await edit(decoys.slice(0, 25), decoys.slice(0, 25))).permissionDecision).toBeUndefined();
+    // 13 + 13 different ones is 26, though neither field is over the limit
+    expect((await edit(decoys.slice(0, 13), decoys.slice(13))).permissionDecision).toBe('ask');
+  });
+
+  it('states both causes when unknown values and the limit both apply', async () => {
+    const decoys = (await sanitizeText(privateIps(26).join('\n'))).split('\n');
+    const unknown = RESERVED_HOSTS.find((ip) => !decoys.some((d) => ip.startsWith(d)))!;
+    const out = await write([...decoys, unknown].join('\n'));
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.permissionDecisionReason).toMatch(/\b26\b/);
+    expect(out.permissionDecisionReason).toContain('25');
+    expect(out.permissionDecisionReason).toContain('not in the session mapping');
+    expect(out.permissionDecisionReason).not.toContain(unknown);
+  });
+
+  it('AC6: an Edit with a decoy in old_string and an unknown address in new_string asks', async () => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.1']]);
+    const out = await restore(
+      { file_path: '/tmp/x', old_string: 'host 192.0.2.1', new_string: 'host 203.0.113.77' },
+      'Edit',
+    );
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.updatedInput.old_string).toBe('host 10.9.9.9');
+    expect(out.updatedInput.new_string).toBe('host 203.0.113.77');
+    expect(out.permissionDecisionReason).not.toContain('203.0.113.77');
+  });
+
+  it.each([
+    ['address inside a URL', 'http://203.0.113.77/', '203.0.113.77'],
+    ['email', 'contact someone.new@example.org', 'someone.new@example.org'],
+    ['URL', 'base: https://example.com', 'example.com'],
+    ['IPv6 address', 'peer 2001:db8::77 up', '2001:db8::77'],
+  ])('AC7: an unknown reserved %s next to a decoy asks', async (_name, extra, value) => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.1']]);
+    const out = await write(`db 192.0.2.1\n${extra}\n`);
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.updatedInput.content).toBe(`db 10.9.9.9\n${extra}\n`);
+    expect(out.permissionDecisionReason).not.toContain(value);
+  });
+
+  it('AC8: a longer address beginning with an issued one is unknown', async () => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.1']]);
+    expect((await write('192.0.2.1\n192.0.2.10')).permissionDecision).toBe('ask');
+    expect((await write('192.0.2.1')).permissionDecision).toBeUndefined();
+  });
+
+  it('AC9: writing sanitized text with the user\'s own reserved values back is silent and exact', async () => {
+    const original = 'a 192.0.2.44\nb docs@example.com\nc 10.9.9.9\n';
+    const out = await write(await sanitizeText(original));
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput.content).toBe(original);
+  });
+
+  it('a restored original that is itself in a reserved range does not count', async () => {
+    await seed([['IPV4', '192.0.2.44', '198.51.100.5']]);
+    const out = await write('a 198.51.100.5');
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput.content).toBe('a 192.0.2.44');
+  });
+
+  it('a reserved value known only as an original does not count', async () => {
+    await seed([
+      ['IPV4', '10.9.9.9', '192.0.2.1'],
+      ['IPV4', '203.0.113.50', '198.51.100.5'],
+    ]);
+    expect((await write('192.0.2.1 203.0.113.50')).permissionDecision).toBeUndefined();
+  });
+
+  it.each([
+    ['email decoy alone', 'EMAIL', 'admin@bank.com', 'alex.chen@example.com', 'mail alex.chen@example.com now'],
+    ['URL decoy with a path appended', 'URL', 'https://intra.bank.com', 'https://example.com', 'https://example.com/api/v1'],
+    ['host decoy with a subdomain in front', 'HOSTNAME', 'db.bank.com', 'host1.example.com', 'api.host1.example.com'],
+  ])('AC10: an issued %s does not ask', async (_name, type, original, placeholder, content) => {
+    await seed([[type, original, placeholder]]);
+    const out = await write(content);
+    expect(out.permissionDecision).toBeUndefined();
+    expect(out.updatedInput.content).toBe(content.replace(placeholder, original));
+  });
+
+  it.each([
+    ['much shorter', 'a@b.io'],
+    ['much longer', 'a.very.long.mailbox.name.for.testing@subsidiary.bank-holdings.com'],
+  ])('keeps spans aligned when the original is %s than the decoy', async (_name, original) => {
+    await seed([['EMAIL', original, 'alex.chen@example.com']]);
+    const silent = await write('alex.chen@example.com, alex.chen@example.com, alex.chen@example.com');
+    expect(silent.permissionDecision).toBeUndefined();
+    for (const content of [
+      'new@example.org alex.chen@example.com alex.chen@example.com',
+      'alex.chen@example.com alex.chen@example.com new@example.org',
+    ]) {
+      const out = await write(content);
+      expect(out.permissionDecision).toBe('ask');
+      expect(out.updatedInput.content).toBe(content.replaceAll('alex.chen@example.com', original));
+    }
+  });
+
+  it('AC11: reserved addresses with no issued decoy are a no-op', async () => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.1']]);
+    expect(await hookRestore({ tool_name: 'Write', tool_input: { content: '203.0.113.7\n198.51.100.8' } })).toBeNull();
+  });
+
+  it('a restored command keeps its own reason, even with unknown values beside it', async () => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.1']]);
+    const out = await restore({ command: 'ping 192.0.2.1 203.0.113.7' }, 'Bash');
+    expect(out.permissionDecision).toBe('ask');
+    expect(out.permissionDecisionReason).toBe(
+      'Cloakroom restored real value(s) (IPV4) into this command. ' +
+        'Approve only if it should receive them and does not send them anywhere unexpected.',
+    );
+  });
+
+  it('AC13: the silent-restore limit is 25', () => {
+    expect(MAX_SILENT_RESTORES).toBe(25);
+  });
+
+  it('scans a large write well inside the hook deadline', async () => {
+    await seed([['IPV4', '10.9.9.9', '192.0.2.1']]);
+    const out = await write('192.0.2.1 203.0.113.7 alex@example.org\n'.repeat(20_000));
+    expect(out.permissionDecision).toBe('ask');
+  }, 20_000);
 });
 
 const MARK = ` || ${EXIT_MARKER}`;

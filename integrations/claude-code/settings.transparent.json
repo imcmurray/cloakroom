@@ -1,7 +1,7 @@
 {
   "//": "Cloakroom TRANSPARENT profile for Claude Code. The 'magic' mode.",
   "//1": "PostToolUse sanitizes Read/Bash/Grep/MCP-tool output into decoys BEFORE the model sees it;",
-  "//2": "PreToolUse restores real values before a Write/Edit hits disk.",
+  "//2": "PreToolUse restores real values before a Write/Edit hits disk; some writes ask for your approval first.",
   "//3": "Do NOT combine with the guard profile (guard would deny the read the sanitizer wants).",
   "//4": "Requires env in the shell that launches Claude Code:",
   "//5": "  export CLOAK_SESSION_BRIDGE=\"$PWD/.cloak/session.cloak\"",

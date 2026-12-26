@@ -5,10 +5,13 @@ import {
   engine,
   encryptBridge,
   decryptBridge,
+  detectAll,
+  findListedDecoys,
   isLikelyDecoy,
   type AuditItem,
   type EntityType,
   type MappingEntry,
+  type RestoreSegment,
   type SanitizeOptions,
   type CustomTerm,
 } from '../core/index';
@@ -648,15 +651,70 @@ export async function hookSanitize(evt: HookEvent, packFlag?: string | true): Pr
   }
 }
 
-/**
- * PreToolUse restore: the model has been working over decoys, so a Write/Edit it
- * produces contains decoys. Re-inflate them to real values before the write hits
- * disk. Fail-CLOSED: if restore can't run, DENY the write rather than persist
- * decoy data into a real file.
- */
 /** tool_input fields the restore hook re-inflates (Write/Edit text + Bash commands). */
 const RESTORE_FIELDS = ['content', 'new_string', 'old_string', 'command'] as const;
 
+/** Distinct values one file write may restore before it needs approval. */
+export const MAX_SILENT_RESTORES = 25;
+
+/** Reserved-range values in `text` that the session mapping doesn't hold, by type. */
+function unissuedReservedValues(
+  text: string, // the ORIGINAL field text, before restoring
+  segs: RestoreSegment[],
+  mapping: MappingEntry[],
+): Map<string, Set<string>> {
+  const known = new Set(mapping.flatMap((e) => [e.placeholder, e.original]));
+  const placeholderLength = new Map(mapping.map((e) => [`${e.type}:${e.original}`, e.placeholder.length]));
+
+  // Mark each character of a restored placeholder with that span's number, so
+  // every match is checked against its own characters only, not every span.
+  const owner = new Uint32Array(text.length);
+  let pos = 0;
+  segs.forEach((s, i) => {
+    const length = s.restored ? placeholderLength.get(`${s.type}:${s.text}`)! : s.text.length;
+    if (s.restored) owner.fill(i + 1, pos, pos + length);
+    pos += length;
+  });
+
+  const unissued = new Map<string, Set<string>>();
+  // The detector needs a word boundary and skips names; restoring needs neither.
+  const candidates = [...detectAll(text).filter((m) => isLikelyDecoy(m.type, m.value)), ...findListedDecoys(text)];
+  for (const m of candidates) {
+    if (known.has(m.value)) continue;
+    // Inside one restored placeholder: part of that decoy.
+    if (owner[m.start] !== 0 && owner[m.start] === owner[m.end - 1]) continue;
+    // Partly over a decoy: an extension of it (a path on a URL, a subdomain).
+    // Not for addresses, where a longer one is a different address.
+    const isAddress = m.type === 'IPV4' || m.type === 'IPV6';
+    if (!isAddress && owner.subarray(m.start, m.end).some((n) => n !== 0)) continue;
+    addValue(unissued, m.type, m.value);
+  }
+  return unissued;
+}
+
+function addValue(byType: Map<string, Set<string>>, type: string, value: string): void {
+  const values = byType.get(type);
+  if (values) values.add(value);
+  else byType.set(type, new Set([value]));
+}
+
+function countValues(byType: Map<string, Set<string>>): number {
+  return [...byType.values()].reduce((n, values) => n + values.size, 0);
+}
+
+/** "IPV4: 2, EMAIL: 1": types and counts, never the values. */
+function typeCounts(byType: Map<string, Set<string>>): string {
+  return [...byType].map(([type, values]) => `${type}: ${values.size}`).join(', ');
+}
+
+/**
+ * PreToolUse restore: the model has been working over decoys, so a Write/Edit it
+ * produces contains decoys. Re-inflate them to real values before the write hits
+ * disk. A restored command always needs approval. A file write needs it when it
+ * also holds reserved-range values the session mapping doesn't know, or restores
+ * more than MAX_SILENT_RESTORES distinct values. Fail-CLOSED: if restore can't
+ * run, DENY the write rather than persist decoy data into a real file.
+ */
 export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
   if (isFailureEvent(evt)) return hookFailure(evt);
   const input = evt.tool_input ?? {};
@@ -685,10 +743,16 @@ export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
   }
   const updated: Record<string, unknown> = { ...input };
   const restoredTypes = new Map<string, Set<string>>(); // field → restored entity types
+  const restoredValues = new Map<string, Set<string>>(); // entity type → originals, all fields
+  const fields: Array<{ text: string; segs: RestoreSegment[] }> = [];
   for (const k of RESTORE_FIELDS) {
     if (typeof input[k] !== 'string') continue;
-    const segs = engine.desanitizeSegments(input[k] as string, mapping);
-    const types = new Set(segs.filter((s) => s.restored).map((s) => s.type as string));
+    const text = input[k] as string;
+    const segs = engine.desanitizeSegments(text, mapping);
+    fields.push({ text, segs });
+    const restored = segs.filter((s) => s.restored);
+    for (const s of restored) addValue(restoredValues, s.type as string, s.text);
+    const types = new Set(restored.map((s) => s.type as string));
     if (types.size === 0) continue;
     updated[k] = segs.map((s) => s.text).join('');
     restoredTypes.set(k, types);
@@ -729,5 +793,36 @@ export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
       },
     };
   }
-  return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: updated } };
+
+  // A file write is silent unless it mixes in reserved-range values that were
+  // never issued, or restores many values at once. Both checks cover the whole
+  // call. As above, the reason carries types and counts only.
+  const unissued = new Map<string, Set<string>>();
+  for (const { text, segs } of fields) {
+    for (const [type, values] of unissuedReservedValues(text, segs, mapping)) {
+      for (const value of values) addValue(unissued, type, value);
+    }
+  }
+  const restoredCount = countValues(restoredValues);
+  const overLimit = restoredCount > MAX_SILENT_RESTORES;
+  if (unissued.size === 0 && !overLimit) {
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: updated } };
+  }
+  const reason = [`Cloakroom restored ${restoredCount} real value(s) (${typeCounts(restoredValues)}) into this write.`];
+  if (unissued.size > 0) {
+    reason.push(
+      `It also holds ${countValues(unissued)} reserved-range value(s) (${typeCounts(unissued)}) ` +
+        'that are not in the session mapping.',
+    );
+  }
+  if (overLimit) reason.push(`That is over the limit of ${MAX_SILENT_RESTORES} distinct values per write.`);
+  reason.push('Approve only if the file should hold the real values.');
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'ask',
+      permissionDecisionReason: reason.join(' '),
+      updatedInput: updated,
+    },
+  };
 }

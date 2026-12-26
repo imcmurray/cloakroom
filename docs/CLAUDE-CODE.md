@@ -20,7 +20,7 @@ current hooks docs), because it's the whole ballgame:
 | Hook | Can it rewrite? | Field | Use for Cloakroom |
 |---|---|---|---|
 | `PostToolUse` | **Yes — output** | `hookSpecificOutput.updatedToolOutput` | Sanitize `Read`/`Bash` output before the model sees it |
-| `PreToolUse` | **Yes — input** | `hookSpecificOutput.updatedInput` | Restore real values before a `Write`/`Edit` hits disk; or `permissionDecision: "deny"` to block a read |
+| `PreToolUse` | **Yes — input** | `hookSpecificOutput.updatedInput` | Restore real values before a `Write`/`Edit` hits disk; `permissionDecision: "ask"` to get approval first, or `"deny"` to block a read |
 | `PostToolUseFailure` | **No** (context only) | `hookSpecificOutput.additionalContext` | Warn that a failed call's error text was not checked |
 | `UserPromptSubmit` | **No** (block only) | — | Can't rewrite a pasted prompt; can only refuse it |
 
@@ -125,6 +125,18 @@ Two things to know before turning this on:
   restore can't re-anchor it (the engine's `reverseGaps` flags this, but the edit may
   still be wrong). Scope the matcher to diagnostic flows; don't point transparent mode
   at a refactor of secret-bearing source.
+- A `Write`/`Edit` usually restores without a prompt. It **asks for approval** in two
+  cases: the call restores at least one decoy and also holds a reserved-range value that
+  is not in the session mapping, or it restores more than 25 distinct values. The reason
+  shows value types and counts only. As with commands, an `ask` can't be approved in
+  headless `claude -p` runs, so the write is blocked there.
+  - Reserved values in your own files (documentation IPs, `example.com` addresses) get a
+    decoy like any other detected value when read through the sanitize hook. That puts
+    them in the mapping, so writing them back does not prompt.
+  - What can still prompt is a reserved value the session never mapped, written together
+    with a restored decoy: for example one the model adds itself (`https://example.com`
+    in a sample config), one typed in the chat, or one a term pack whitelists. A write
+    that restores nothing never prompts.
 - Restoring into shell commands (change the `Bash` entry's command from
   `cloak hook command` to `cloak hook restore`, e.g. to `ssh` a decoyed host; never
   have two `PreToolUse` hooks on `Bash`, since hooks run in parallel on the original
@@ -217,8 +229,10 @@ as JSON on stdin and writes a hook response on stdout:
   `new_string` / `command` to real values, emits `updatedInput`. **Fail-closed**: if it
   can't restore — env missing, wrong passphrase — it *denies* the tool call rather than
   persist decoy data into a real file (or run a command against a decoy host). A
-  restored `command` returns `permissionDecision: "ask"` (see above); a call with no
-  decoys in it is a no-op. On `Bash` it also does what `command` does, after restoring;
+  restored `command` returns `permissionDecision: "ask"` (see above). So does a file
+  write that restores a decoy alongside a reserved-range value not in the session
+  mapping, or restores more than 25 distinct values. A call with no decoys in it is a
+  no-op. On `Bash` it also does what `command` does, after restoring;
   a refused command is denied.
 - `cloak hook command` — PreToolUse on `Bash`. Appends the exit-code line, or denies a
   command it cannot rewrite safely. Needs no session env.

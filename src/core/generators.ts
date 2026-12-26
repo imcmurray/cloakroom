@@ -87,6 +87,7 @@ function mimic(value: string, rng: () => number, hexAware = false): string {
 const FIRST = ['Alex', 'Jordan', 'Riley', 'Casey', 'Morgan', 'Taylor', 'Sam', 'Jamie', 'Avery', 'Quinn', 'Drew', 'Reese'];
 const LAST = ['Rivera', 'Chen', 'Nguyen', 'Patel', 'Kim', 'Garcia', 'Okafor', 'Larsen', 'Romano', 'Haddad', 'Novak', 'Flores'];
 const ORGS = ['Acme Corp', 'Initech', 'Globex', 'Umbra Systems', 'Cygnus Labs', 'Northwind Traders', 'Soylent Inc', 'Hooli', 'Vandelay Industries', 'Stark Solutions'];
+const HOST_LABELS = ['acme', 'contoso', 'northwind', 'globex', 'umbra', 'initech'];
 
 function luhnDigit(digits: string): string {
   let sum = 0;
@@ -128,6 +129,32 @@ export function isLikelyDecoy(type: EntityType, value: string): boolean {
     default:
       return false; // mimic-style decoys (keys, hashes, cards) are indistinguishable
   }
+}
+
+// One pattern per type whose realistic decoys come from a short list. They have
+// no word boundaries, because restoring replaces a decoy inside other text too.
+const LISTED_DECOYS: Array<[EntityType, RegExp]> = [
+  ['IPV4', /(?:192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3}/g],
+  ['PHONE', /\(\d{3}\) 555-01\d{2}/g],
+  ['SSN', /9\d{2}-\d{2}-\d{4}/g],
+  [
+    'EMAIL',
+    new RegExp(`(?:${FIRST.join('|')})\\.(?:${LAST.join('|')})\\d*@example\\.(?:com|org|net)`.toLowerCase(), 'g'),
+  ],
+  ['HOSTNAME', new RegExp(`(?:www\\.)?(?:${HOST_LABELS.join('|')})(?:-\\d+)?\\.example\\.(?:com|org|net)`, 'g')],
+  ['PERSON', new RegExp(`(?:${FIRST.join('|')}) (?:${LAST.join('|')})`, 'g')],
+  ['CASE_NAME', new RegExp(`(?:${LAST.join('|')}) v\\. (?:${LAST.join('|')})`, 'g')],
+  ['ORG', new RegExp(ORGS.join('|'), 'g')],
+];
+
+/**
+ * Every value in `text` that the generator above could have issued for a type
+ * with a short list of decoys, whatever surrounds it.
+ */
+export function findListedDecoys(text: string): Array<{ type: EntityType; value: string; start: number; end: number }> {
+  return LISTED_DECOYS.flatMap(([type, re]) =>
+    [...text.matchAll(re)].map((m) => ({ type, value: m[0], start: m.index, end: m.index + m[0].length })),
+  );
 }
 
 /**
@@ -188,7 +215,7 @@ export function generateRealistic(type: EntityType, original: string, seed?: num
       return `https://example.com/${mimic('xxxxxxxx', rng)}`;
     case 'HOSTNAME': {
       // Always resolve to a reserved example.* domain so the decoy can't be a real site.
-      const label = pick(rng, ['acme', 'contoso', 'northwind', 'globex', 'umbra', 'initech']);
+      const label = pick(rng, HOST_LABELS);
       const tld = pick(rng, ['example.com', 'example.org', 'example.net']);
       return (original.toLowerCase().startsWith('www.') ? 'www.' : '') + `${label}.${tld}`;
     }
