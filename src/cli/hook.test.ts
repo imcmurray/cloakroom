@@ -13,7 +13,7 @@ import {
   runHookMode,
   MAX_SILENT_RESTORES,
 } from './commands';
-import { loadSessionMapping, saveSessionMapping } from './session';
+import { loadSessionMapping, saveSessionMapping, withSessionLock } from './session';
 import { EXIT_MARKER, rewriteForExitCode } from './exitcode';
 
 // Real implementation, wrapped so one test can make it throw.
@@ -143,12 +143,15 @@ describe('hook restore (PreToolUse)', () => {
   };
   const seed = async (entries: Array<[string, string, string]>): Promise<void> => {
     const path = process.env.CLOAK_SESSION_BRIDGE!;
-    const { crypto: sc } = await loadSessionMapping(path, process.env.CLOAK_PASS!);
-    await saveSessionMapping(
-      path,
-      sc,
-      entries.map(([type, original, placeholder]) => ({ type: type as any, original, placeholder, count: 1 })),
-    );
+    await withSessionLock(path, Date.now() + 20_000, async (lock) => {
+      const { crypto: sc } = await loadSessionMapping(path, process.env.CLOAK_PASS!);
+      await saveSessionMapping(
+        path,
+        sc,
+        entries.map(([type, original, placeholder]) => ({ type: type as any, original, placeholder, count: 1 })),
+        lock,
+      );
+    });
   };
   const restore = async (tool_input: Record<string, unknown>, tool_name = 'Write'): Promise<any> =>
     ((await hookRestore({ tool_name, tool_input })) as any)?.hookSpecificOutput ?? null;

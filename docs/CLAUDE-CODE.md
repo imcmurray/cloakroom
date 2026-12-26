@@ -119,7 +119,8 @@ Two things to know before turning this on:
   crashes, `SessionEnd` never runs: delete `$CLOAK_SESSION_BRIDGE.key` yourself (or
   run `cloak hook end`), and delete `.cloak/` when you're done with the session's
   mappings. Interactive CLI commands never create keyfiles; bridges you export and
-  share stay passphrase-only.
+  share stay passphrase-only. Parallel hooks take turns on the bridge, so calls that
+  arrive together wait for each other; the ~50ms figure is for a call that does not wait.
 - The model is now reasoning over decoys. That's perfect for logs, config dumps, and
   diagnostics, and risky for editing **source** files — if Claude rewrites a decoy, the
   restore can't re-anchor it (the engine's `reverseGaps` flags this, but the edit may
@@ -223,11 +224,13 @@ as JSON on stdin and writes a hook response on stdout:
   too: deny the read / withhold the output.
 - `cloak hook sanitize` — PostToolUse. Sanitizes the tool output, accumulates the
   session bridge, emits `updatedToolOutput`. **Fail-closed**: if it can't sanitize —
-  including when the session env vars are missing — it withholds the text rather than
-  leak it. Image reads (no text fields) pass through untouched.
+  including when the session env vars are missing, or the session bridge stays locked by
+  another hook until the deadline — it withholds the text rather than leak it. Image
+  reads (no text fields) pass through untouched.
 - `cloak hook restore` — PreToolUse. Restores decoys in `content` / `old_string` /
   `new_string` / `command` to real values, emits `updatedInput`. **Fail-closed**: if it
-  can't restore — env missing, wrong passphrase — it *denies* the tool call rather than
+  can't restore — env missing, wrong passphrase, or the session bridge stays locked by
+  another hook until the deadline — it *denies* the tool call rather than
   persist decoy data into a real file (or run a command against a decoy host). A
   restored `command` returns `permissionDecision: "ask"` (see above). So does a file
   write that restores a decoy alongside a reserved-range value not in the session
@@ -251,8 +254,12 @@ runs in a worker thread; when the deadline passes the worker is terminated and t
 fails closed (withhold / deny) while there is still time to answer. Keep the deadline
 comfortably below the hook's `timeout` — the shipped profiles set `"timeout": 30`.
 Session-bridge writes are atomic (temp file + rename), so a worker stopped mid-write
-can't corrupt the bridge. The worker costs ~30 ms per call; for scale, checking a 6.8 MB
-output takes ~8 s.
+can't corrupt the bridge. Hooks also hold `<bridge>.lock` from load to save, so parallel
+hooks take turns. The lock file contains a process id, host name, random token and expiry
+time, but no key or mapping data. A lock from a dead process or past its expiry is
+recovered automatically. Waiting for the lock counts against `--deadline`, so several
+large outputs at once can end in a withheld result. The worker costs ~30 ms per call;
+for scale, checking a 6.8 MB output takes ~8 s.
 
 Contract details worth knowing (verified against the Claude Code binary, v2.1.198; the
 `ask` and MCP behavior re-verified end-to-end on v2.1.310):

@@ -15,7 +15,13 @@ import {
   type SanitizeOptions,
   type CustomTerm,
 } from '../core/index';
-import { dropSessionKey, loadSessionMapping, saveSessionMapping } from './session';
+import {
+  dropSessionKey,
+  loadSessionMapping,
+  saveSessionMapping,
+  SessionLockError,
+  withSessionLock,
+} from './session';
 import { loadPacks, packPaths, type PackOptions } from './packs';
 import { decodeInput, refusalReason } from './decode';
 import { rewriteForExitCode, type RewriteResult } from './exitcode';
@@ -318,20 +324,24 @@ export interface HookJob {
   mode: HookMode;
   evt: HookEvent;
   packFlag?: string | true;
+  /** When the hook must have answered, in epoch ms. Default: now + 20 s. */
+  deadlineAt?: number;
 }
 
 /** Seconds a hook may work before it gives up and fails closed. */
 const DEFAULT_DEADLINE_S = 20;
 const TIMED_OUT = Symbol('timed out');
+const defaultDeadlineAt = (): number => Date.now() + DEFAULT_DEADLINE_S * 1000;
+const BRIDGE_BUSY = 'the session bridge is in use by another hook and did not become free in time';
 
 export async function runHookMode(job: HookJob): Promise<HookResponse> {
   switch (job.mode) {
     case 'guard':
       return hookGuard(job.evt, job.packFlag);
     case 'sanitize':
-      return hookSanitize(job.evt, job.packFlag);
+      return hookSanitize(job.evt, job.packFlag, job.deadlineAt);
     case 'restore':
-      return hookRestore(job.evt);
+      return hookRestore(job.evt, job.deadlineAt);
     case 'command':
       return hookCommand(job.evt);
   }
@@ -478,7 +488,11 @@ export async function cmdHook(args: ParsedArgs): Promise<number> {
   const deadlineS = numberFlag(args.flags['deadline']) ?? DEFAULT_DEADLINE_S;
   let response: HookResponse;
   try {
-    const r = await runWithDeadline({ mode: mode as HookMode, evt, packFlag: args.flags['pack'] }, deadlineS * 1000);
+    const deadlineAt = Date.now() + deadlineS * 1000;
+    const r = await runWithDeadline(
+      { mode: mode as HookMode, evt, packFlag: args.flags['pack'], deadlineAt },
+      deadlineS * 1000,
+    );
     response = r === TIMED_OUT ? hookFailClosed(evt, `cloak hook ${mode} took longer than ${deadlineS}s`) : r;
   } catch (e) {
     // Backstop for anything the modes' own fail-closed paths didn't catch. An
@@ -609,7 +623,11 @@ export async function hookGuard(evt: HookEvent, packFlag?: string | true): Promi
  * Fail-CLOSED: if sanitization can't run, withhold the raw output rather than
  * leak it.
  */
-export async function hookSanitize(evt: HookEvent, packFlag?: string | true): Promise<HookResponse> {
+export async function hookSanitize(
+  evt: HookEvent,
+  packFlag?: string | true,
+  deadlineAt?: number,
+): Promise<HookResponse> {
   if (isFailureEvent(evt)) return hookFailure(evt);
   const resp = evt.tool_response ?? evt.tool_result;
   if (resp === undefined || resp === null) return null;
@@ -631,22 +649,26 @@ export async function hookSanitize(evt: HookEvent, packFlag?: string | true): Pr
     if (packsConfigured(packFlag)) return withhold('term packs unreadable ($CLOAK_PACKS / --pack)');
   }
   try {
-    // Key-cached session load: PBKDF2 runs once per session, not twice per tool call.
-    const { mapping: prior, crypto: sc } = await loadSessionMapping(session.path, session.pass);
-    let mapping = prior;
-    const { updated, found } = transformResponseText(resp, (s) => {
-      const r = engine.sanitize(s, {
-        priorMapping: mapping,
-        customTerms: packs.customTerms,
-        whitelist: packs.whitelist,
+    // Locked from load to save, so parallel hooks each extend the latest mapping.
+    return await withSessionLock(session.path, deadlineAt ?? defaultDeadlineAt(), async (lock) => {
+      // Key-cached session load: PBKDF2 runs once per session, not twice per tool call.
+      const { mapping: prior, crypto: sc } = await loadSessionMapping(session.path, session.pass);
+      let mapping = prior;
+      const { updated, found } = transformResponseText(resp, (s) => {
+        const r = engine.sanitize(s, {
+          priorMapping: mapping,
+          customTerms: packs.customTerms,
+          whitelist: packs.whitelist,
+        });
+        mapping = r.mapping; // accumulate across stdout/stderr/content fields
+        return r.sanitized;
       });
-      mapping = r.mapping; // accumulate across stdout/stderr/content fields
-      return r.sanitized;
+      if (!found) return null;
+      await saveSessionMapping(session.path, sc, mapping, lock);
+      return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: updated } };
     });
-    if (!found) return null;
-    await saveSessionMapping(session.path, sc, mapping);
-    return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: updated } };
-  } catch {
+  } catch (e) {
+    if (e instanceof SessionLockError) return withhold(BRIDGE_BUSY);
     return withhold('sanitization failed (wrong $CLOAK_PASS or corrupt session bridge?)');
   }
 }
@@ -715,7 +737,7 @@ function typeCounts(byType: Map<string, Set<string>>): string {
  * more than MAX_SILENT_RESTORES distinct values. Fail-CLOSED: if restore can't
  * run, DENY the write rather than persist decoy data into a real file.
  */
-export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
+export async function hookRestore(evt: HookEvent, deadlineAt?: number): Promise<HookResponse> {
   if (isFailureEvent(evt)) return hookFailure(evt);
   const input = evt.tool_input ?? {};
   const hasText = RESTORE_FIELDS.some((k) => typeof input[k] === 'string');
@@ -723,13 +745,11 @@ export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
 
   // Fail-CLOSED: if this hook is wired up but we can't restore, DENY the tool
   // call rather than let decoy values reach a real file or a real command.
-  const deny = (why: string): HookResponse => ({
+  const deny = (why: string, hint = 'Check $CLOAK_SESSION_BRIDGE / $CLOAK_PASS.'): HookResponse => ({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason:
-        `Cloakroom: blocked this tool call rather than act on decoy values — ${why}. ` +
-        'Check $CLOAK_SESSION_BRIDGE / $CLOAK_PASS.',
+      permissionDecisionReason: `Cloakroom: blocked this tool call rather than act on decoy values — ${why}. ${hint}`,
     },
   });
 
@@ -737,8 +757,12 @@ export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
   if (!session) return deny('transparent mode is installed but the session env is not set');
   let mapping: MappingEntry[];
   try {
-    mapping = (await loadSessionMapping(session.path, session.pass)).mapping;
-  } catch {
+    // Locked because loading can create or replace the key file.
+    mapping = await withSessionLock(session.path, deadlineAt ?? defaultDeadlineAt(), async () => {
+      return (await loadSessionMapping(session.path, session.pass)).mapping;
+    });
+  } catch (e) {
+    if (e instanceof SessionLockError) return deny(BRIDGE_BUSY, 'Try again.');
     return deny('restore failed (wrong $CLOAK_PASS or corrupt session bridge?)');
   }
   const updated: Record<string, unknown> = { ...input };
