@@ -25,8 +25,10 @@ COMMANDS
   scan       Detect-only; accepts many files (pre-commit passes filenames).
              Prints a masked audit; exits 3 if anything is found.
   inspect    Show the masked audit of an existing bridge file.
-  hook       Claude Code hook adapter (guard|sanitize|restore); reads a hook
-             event as JSON on stdin, writes a hook response on stdout.
+  hook       Claude Code hook adapter (guard|sanitize|restore|command); reads
+             a hook event as JSON on stdin, writes a hook response on stdout.
+             'hook command' makes a failing Bash command report its exit code
+             as output, so the output hooks check it.
              'hook end' (SessionEnd) deletes the session keyfile.
              --deadline <s> (default 20): past it, fail closed (withhold or
              deny). Keep it below the hook's Claude Code timeout.

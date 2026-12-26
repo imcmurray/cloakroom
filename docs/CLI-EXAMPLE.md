@@ -146,6 +146,9 @@ on Linux.)
 `cloak scan` detects without ever writing a mapping, and **exits 3** if it finds
 anything. That makes it a drop-in secret-leak gate:
 
+It reads UTF-8 and UTF-16 text. A PDF, or a file that cannot be read as text, stops the
+scan with an error and exit 1.
+
 ```bash
 cloak scan ecf-incident.log; echo $?   # → 3 (secrets present)
 ```
@@ -168,7 +171,7 @@ Or, without the framework, as a raw git hook:
 ```bash
 # .git/hooks/pre-commit
 git diff --cached --name-only --diff-filter=ACM | xargs -r cloak scan || {
-  echo "cloak: staged changes contain PII/secrets — commit blocked."
+  echo "cloak: staged changes contain PII/secrets or a file that can't be scanned — commit blocked."
   exit 1
 }
 ```

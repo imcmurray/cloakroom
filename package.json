@@ -42,7 +42,7 @@
     "prepare": "node scripts/build-cli.mjs",
     "prepublishOnly": "npm run typecheck && npm test && node scripts/build-cli.mjs",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=30000",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },

@@ -5,20 +5,31 @@
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { threadId } from 'node:worker_threads';
 import { createInterface } from 'node:readline';
+import { decodeInput, refusalReason } from './decode';
 
-/** Read all of stdin as UTF-8. */
-export async function readStdin(): Promise<string> {
+async function readStdinBytes(): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) {
     chunks.push(chunk as Buffer);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
-/** Resolve the input text: a file path, '-' / undefined for stdin. */
+/** Read all of stdin as UTF-8. */
+export async function readStdin(): Promise<string> {
+  return (await readStdinBytes()).toString('utf8');
+}
+
+/**
+ * Resolve the input text: a file path, '-' / undefined for stdin. UTF-8 and
+ * UTF-16 are decoded; a PDF or anything unreadable as text is a CliError.
+ */
 export async function readInput(input?: string): Promise<string> {
-  if (input === undefined || input === '-') return readStdin();
-  return readFile(input, 'utf8');
+  const path = input === '-' ? undefined : input;
+  const bytes = path === undefined ? await readStdinBytes() : await readFile(path);
+  const decoded = decodeInput(bytes, path);
+  if (decoded.kind !== 'text') throw new CliError(refusalReason(decoded.kind, path ?? 'stdin'));
+  return decoded.text;
 }
 
 /**

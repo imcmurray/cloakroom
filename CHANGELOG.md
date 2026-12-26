@@ -9,6 +9,8 @@ versions may include breaking changes.
 ### Changed
 - Realistic decoys are drawn from `crypto.getRandomValues` instead of being derived from the original value. A repeated value keeps its decoy within one call and across calls via `priorMapping`; `SanitizeOptions.seed` still gives repeatable output for tests. The web app keeps a document's existing decoys when it re-sanitizes.
 - **Overlapping matches are covered in full.** A longer secret, URL, API key, JWT or private key keeps its whole span, and what other overlapping matches leave over is replaced too.
+- The CLI and the Claude Code guard decode UTF-16 text (with or without a byte-order mark) as well as UTF-8. PDFs and files that cannot be read as text are refused, with a message saying to extract or convert the text first.
+- **The hooks check the output of failing Bash commands.** A new `cloak hook command` mode (also done by `cloak hook restore` on Bash) appends an `[exit code N]` line so a failing command arrives as normal output; commands it cannot rewrite safely, such as ones using `exit` or `set -e`, are denied with a reason, and unchecked error text gets a `PostToolUseFailure` warning. Re-copy the `hooks` block and the `permissions` rule from your profile to pick this up.
 
 ## [0.4.3] — 2026-10-26
 

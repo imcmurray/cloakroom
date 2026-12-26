@@ -9,18 +9,33 @@
   "//9": "timeout 30 (seconds) sits above cloak's own 20s --deadline, so cloak fails closed first; Claude Code lets the call through when a hook times out.",
   "//7": "Best for logs/diagnostics/config. Risky for editing source files (the model",
   "//8": "reasons over decoys; a reworded decoy breaks restore — reverseGaps warns, but scope with care).",
+  "//10": "Copy the `hooks` block and the `permissions` rule. `cloak hook command` appends an exit-code line to Bash commands, so the output of a failing command is sanitized too; the allow rule covers only that appended `echo`.",
+  "//11": "PostToolUseFailure cannot rewrite anything; it warns the model when unchecked error text reaches it.",
+  "permissions": {
+    "allow": ["Bash(echo -e \"\\n[exit code $?]\")"]
+  },
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Read|Bash|Grep|mcp__.*",
+        "matcher": "Read|Bash|Grep|TaskOutput|BashOutput|mcp__.*",
+        "hooks": [{ "type": "command", "command": "cloak hook sanitize", "timeout": 30 }]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell|Grep|mcp__.*",
         "hooks": [{ "type": "command", "command": "cloak hook sanitize", "timeout": 30 }]
       }
     ],
     "PreToolUse": [
       {
-        "//": "Add |Bash to also restore decoys inside shell commands (e.g. ssh to a decoyed IP). A restored command always asks for your approval, even in bypass mode, because a command can send the real values somewhere; in headless (-p) runs it is blocked.",
         "matcher": "Write|Edit",
         "hooks": [{ "type": "command", "command": "cloak hook restore", "timeout": 30 }]
+      },
+      {
+        "//": "To also restore decoys inside shell commands (e.g. ssh to a decoyed IP), change this command to `cloak hook restore`; don't add a second PreToolUse hook on Bash. A restored command always asks for your approval, even in bypass mode, because a command can send the real values somewhere; in headless (-p) runs it is blocked.",
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "cloak hook command", "timeout": 30 }]
       }
     ],
     "SessionEnd": [

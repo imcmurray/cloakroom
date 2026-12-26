@@ -67,6 +67,17 @@ describe('hook deadline (bundled CLI, worker thread)', () => {
     expect(r.out.hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
+  it('command: returns the rewritten Bash command, and denies when the deadline passes', () => {
+    const evt = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push' } };
+    const ok = hook('command', evt);
+    expect(ok.status).toBe(0);
+    expect(ok.out.hookSpecificOutput.updatedInput.command).toBe('git push || echo -e "\\n[exit code $?]"');
+    expect(ok.out.hookSpecificOutput.permissionDecision).toBeUndefined();
+    const late = hook('command', evt, ['--deadline', '0.001']);
+    expect(late.status).toBe(0);
+    expect(late.out.hookSpecificOutput.permissionDecision).toBe('deny');
+  });
+
   it('sanitize: persists the session bridge atomically (0600, no temp files left)', async () => {
     const sess = await mkdtemp(join(dir, 'sess-'));
     const env = { CLOAK_SESSION_BRIDGE: join(sess, 'session.cloak'), CLOAK_PASS: 'deadline-test' };

@@ -14,6 +14,8 @@ import {
 } from '../core/index';
 import { dropSessionKey, loadSessionMapping, saveSessionMapping } from './session';
 import { loadPacks, packPaths, type PackOptions } from './packs';
+import { decodeInput, refusalReason } from './decode';
+import { rewriteForExitCode, type RewriteResult } from './exitcode';
 import { existsSync } from 'node:fs';
 import { Worker, parentPort } from 'node:worker_threads';
 import { readFile } from 'node:fs/promises';
@@ -216,7 +218,7 @@ async function loadMapping(path: string, pass: string): Promise<MappingEntry[]> 
 }
 
 // ---------------------------------------------------------------------------
-// Claude Code hook mode: `cloak hook <guard|sanitize|restore>`
+// Claude Code hook mode: `cloak hook <guard|sanitize|restore|command>`
 //
 // Reads a Claude Code hook event as JSON on stdin and writes a hook-response
 // JSON on stdout. Keeps all logic in this one zero-dependency Node binary so
@@ -236,6 +238,8 @@ interface HookEvent {
    */
   tool_response?: unknown;
   tool_result?: unknown;
+  /** PostToolUseFailure text. */
+  error?: unknown;
 }
 
 function emit(obj: unknown): void {
@@ -303,7 +307,7 @@ function transformResponseText(
 /** A hook response object to serialize to stdout, or null for a no-op. */
 type HookResponse = Record<string, unknown> | null;
 
-const HOOK_MODES = ['guard', 'sanitize', 'restore'] as const;
+const HOOK_MODES = ['guard', 'sanitize', 'restore', 'command'] as const;
 type HookMode = (typeof HOOK_MODES)[number];
 
 /** What a hook worker runs: everything it needs, structured-clone safe. */
@@ -325,14 +329,70 @@ export async function runHookMode(job: HookJob): Promise<HookResponse> {
       return hookSanitize(job.evt, job.packFlag);
     case 'restore':
       return hookRestore(job.evt);
+    case 'command':
+      return hookCommand(job.evt);
   }
+}
+
+const isFailureEvent = (evt: HookEvent): boolean => evt.hook_event_name === 'PostToolUseFailure';
+
+/** Fixed text: it must never quote the error it is about. */
+const FAILURE_WARNING =
+  'Cloakroom did not check this error text, so it may contain real secrets or personal data. ' +
+  'Do not repeat or use any such values, and tell the user that unchecked error text reached you.';
+
+function failureWarning(): HookResponse {
+  return { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: FAILURE_WARNING } };
+}
+
+/** PostToolUseFailure: add a fixed warning when error text reached the model. */
+export function hookFailure(evt: HookEvent): HookResponse {
+  return typeof evt.error === 'string' && evt.error !== '' ? failureWarning() : null;
+}
+
+function preToolUse(fields: Record<string, unknown>): HookResponse {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', ...fields } };
+}
+
+function denyCall(reason: string): HookResponse {
+  return preToolUse({ permissionDecision: 'deny', permissionDecisionReason: `Cloakroom: ${reason}` });
+}
+
+/**
+ * Rewrite a Bash tool_input so that a failing command still ends in 0 and its
+ * text reaches the PostToolUse hooks.
+ */
+function rewriteBashInput(input: Record<string, unknown>, command: string): RewriteResult {
+  // A background call returns at once; rewriting it would only make the task's
+  // reported status always 0.
+  const noBackground = ['1', 'true'].includes(process.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS ?? '');
+  if (input['run_in_background'] === true && !noBackground) return { kind: 'unchanged' };
+  try {
+    return rewriteForExitCode(command);
+  } catch {
+    return { kind: 'refused', reason: 'the command could not be prepared for the output check.' };
+  }
+}
+
+/** PreToolUse, Bash: rewrite only. No session env needed. */
+export async function hookCommand(evt: HookEvent): Promise<HookResponse> {
+  if (isFailureEvent(evt)) return hookFailure(evt);
+  const input = evt.tool_input;
+  const command = input?.['command'];
+  if (evt.tool_name !== 'Bash' || !input || typeof command !== 'string') return null;
+  const result = rewriteBashInput(input, command);
+  if (result.kind === 'refused') return denyCall(result.reason);
+  if (result.kind === 'unchanged') return null;
+  return preToolUse({ updatedInput: { ...input, command: result.command } });
 }
 
 /**
  * The fail-closed response for any hook mode that couldn't finish: withhold
- * the text of a PostToolUse output, deny a PreToolUse call.
+ * the text of a PostToolUse output, deny a PreToolUse call. A failed call's
+ * error text can't be withheld, so that event gets the warning.
  */
 export function hookFailClosed(evt: HookEvent, why: string): HookResponse {
+  if (isFailureEvent(evt)) return failureWarning();
   const resp = evt.tool_response ?? evt.tool_result;
   if (evt.hook_event_name !== 'PreToolUse' && resp !== undefined && resp !== null) {
     const msg = `[cloak: output withheld from context — ${why}]`;
@@ -399,7 +459,7 @@ export async function cmdHook(args: ParsedArgs): Promise<number> {
     return hookEnd();
   }
   if (!HOOK_MODES.includes(mode as HookMode)) {
-    err(`Unknown hook mode: ${String(mode)} (expected guard|sanitize|restore|end)`);
+    err(`Unknown hook mode: ${String(mode)} (expected guard|sanitize|restore|command|end)`);
     return 2;
   }
   let evt: HookEvent;
@@ -473,7 +533,8 @@ function realSecretsIn(text: string, packs: PackOptions = NO_PACKS): MappingEntr
 /**
  * Guard: keep raw secrets out of the model's context WITHOUT needing a session
  * bridge or env — it never transforms, it only blocks/withholds.
- *   - PreToolUse (Read): deny reading a secret-laden file.
+ *   - PreToolUse (Read): deny reading a secret-laden file, a PDF, or a file
+ *     that cannot be read as UTF-8 or UTF-16 text (images excepted).
  *   - PostToolUse (Bash/Grep): if the tool's output contains secrets, replace it
  *     with a short notice so the raw text never reaches the model. This closes
  *     the `cat secrets.txt`-via-shell bypass of the Read guard.
@@ -481,6 +542,7 @@ function realSecretsIn(text: string, packs: PackOptions = NO_PACKS): MappingEntr
  * return "allow", which let exactly the output the guard exists to stop through.
  */
 export async function hookGuard(evt: HookEvent, packFlag?: string | true): Promise<HookResponse> {
+  if (isFailureEvent(evt)) return hookFailure(evt);
   // Term packs: if explicitly configured but unreadable, fail CLOSED — a
   // silently-skipped pack means silently-unguarded names.
   let packs = NO_PACKS;
@@ -508,22 +570,31 @@ export async function hookGuard(evt: HookEvent, packFlag?: string | true): Promi
       return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: updated } };
     }
 
-    // PreToolUse branch: deny reading a secret-laden file.
+    // PreToolUse branch: deny reading a file that holds secrets or can't be scanned.
     const file = evt.tool_input?.['file_path'];
     if (typeof file !== 'string' || !existsSync(file)) return null;
-    const secrets = realSecretsIn(await readFile(file, 'utf8'), packs);
-    if (secrets.length === 0) return null;
-    const types = [...new Set(secrets.map((m) => m.type))].join(', ');
-    return {
+    const deny = (reason: string): HookResponse => ({
       hookSpecificOutput: {
         hookEventName: 'PreToolUse',
         permissionDecision: 'deny',
-        permissionDecisionReason:
-          `Cloakroom: ${file} contains ${secrets.length} PII/secret value(s) (${types}). ` +
-          `Sanitize it with 'cloak sanitize' first, or read a redacted copy — ` +
-          `don't pull raw secrets into the model's context.`,
+        permissionDecisionReason: reason,
       },
-    };
+    });
+    const bytes = await readFile(file);
+    const input = decodeInput(bytes, file);
+    if (input.kind !== 'text') return deny(`Cloakroom: ${refusalReason(input.kind, file)}`);
+    let secrets = realSecretsIn(input.text, packs);
+    // A reader may treat the file as UTF-8, so both readings are checked.
+    if (secrets.length === 0 && input.encoding !== 'utf-8') {
+      secrets = realSecretsIn(bytes.toString('utf8'), packs);
+    }
+    if (secrets.length === 0) return null;
+    const types = [...new Set(secrets.map((m) => m.type))].join(', ');
+    return deny(
+      `Cloakroom: ${file} contains ${secrets.length} PII/secret value(s) (${types}). ` +
+        `Sanitize it with 'cloak sanitize' first, or read a redacted copy — ` +
+        `don't pull raw secrets into the model's context.`,
+    );
   } catch {
     return hookFailClosed(evt, 'cloak guard hit an internal error');
   }
@@ -536,6 +607,7 @@ export async function hookGuard(evt: HookEvent, packFlag?: string | true): Promi
  * leak it.
  */
 export async function hookSanitize(evt: HookEvent, packFlag?: string | true): Promise<HookResponse> {
+  if (isFailureEvent(evt)) return hookFailure(evt);
   const resp = evt.tool_response ?? evt.tool_result;
   if (resp === undefined || resp === null) return null;
 
@@ -586,6 +658,7 @@ export async function hookSanitize(evt: HookEvent, packFlag?: string | true): Pr
 const RESTORE_FIELDS = ['content', 'new_string', 'old_string', 'command'] as const;
 
 export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
+  if (isFailureEvent(evt)) return hookFailure(evt);
   const input = evt.tool_input ?? {};
   const hasText = RESTORE_FIELDS.some((k) => typeof input[k] === 'string');
   if (!hasText) return null;
@@ -620,7 +693,21 @@ export async function hookRestore(evt: HookEvent): Promise<HookResponse> {
     updated[k] = segs.map((s) => s.text).join('');
     restoredTypes.set(k, types);
   }
-  if (restoredTypes.size === 0) return null; // no decoys in this call → nothing to do
+
+  // A Bash command is also rewritten to report its exit code, in the same call:
+  // only one PreToolUse hook may change a command. Restore comes first, so the
+  // check sees the text that will run.
+  let rewritten = false;
+  if (evt.tool_name === 'Bash' && typeof updated['command'] === 'string') {
+    const result = rewriteBashInput(input, updated['command']);
+    if (result.kind === 'refused') return denyCall(result.reason);
+    if (result.kind === 'rewritten') {
+      updated['command'] = result.command;
+      rewritten = true;
+    }
+  }
+  // No decoys and no rewrite → nothing to do.
+  if (restoredTypes.size === 0 && !rewritten) return null;
 
   // A command is different from a file write: it can SEND what it receives.
   // Prompt-injected content the model read could steer it into e.g.

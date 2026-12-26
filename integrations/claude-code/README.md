@@ -8,7 +8,9 @@ Full explanation and trade-offs: [`../../docs/CLAUDE-CODE.md`](../../docs/CLAUDE
 - `settings.guard.json` — **guard profile** (recommended). Blocks reading a
   secret-laden file into context (`PreToolUse` on Read) and withholds Bash/Grep output
   that carries secrets (`PostToolUse`). Robust; no decoy-reasoning, no env needed;
-  already-sanitized (decoy) text passes through.
+  already-sanitized (decoy) text passes through. `Read` handles UTF-8 and UTF-16 text, and
+  denies PDFs (extract the text first) and files that cannot be read as text, though not
+  images for being binary.
 - `settings.transparent.json` — **transparent profile**. `PostToolUse` sanitizes
   `Read`/`Bash`/`Grep` output into decoys before the model sees it; `PreToolUse`
   restores real values before a `Write`/`Edit` hits disk. The "magic" mode — see the
@@ -17,13 +19,25 @@ Full explanation and trade-offs: [`../../docs/CLAUDE-CODE.md`](../../docs/CLAUDE
 - `commands/cloak-sanitize.md` — a `/cloak-sanitize` slash command for the
   explicit, on-request "clean this file for me" flow.
 
+Both profiles also have:
+
+- a `PreToolUse` entry on `Bash` (`cloak hook command`), so a failing command
+  reports its exit code as output and that output is checked;
+- a `PostToolUseFailure` entry, which warns the model when unchecked error text
+  reaches it;
+- `TaskOutput|BashOutput` on the `PostToolUse` matcher, for background output;
+- one `permissions` allow rule for the appended exit-code `echo`.
+
+See [failing commands](../../docs/CLAUDE-CODE.md#failing-commands) for what is
+and isn't covered.
+
 ## Install
 
 ```bash
 # from the repo root
 npm run build:cli && npm link      # puts `cloak` on PATH
 
-# copy the "hooks" block from ONE profile into your settings:
+# copy the "hooks" block AND the "permissions" rule from ONE profile into your settings:
 #   .claude/settings.json        (this project only)
 #   ~/.claude/settings.json      (all projects)
 
