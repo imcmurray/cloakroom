@@ -104,12 +104,27 @@ function luhnDigit(digits: string): string {
   return String((10 - (sum % 10)) % 10);
 }
 
+/** The host of an http(s) URL, or null if there is no plain host. */
+const URL_HOST = /^https?:\/\/([\p{L}\p{M}\p{N}._-]+?)\.?(?::\d*)?(?:[/?#]|$)/iu;
+/** A bare host name, optionally with a port. */
+const BARE_HOST = /^([\p{L}\p{M}\p{N}._-]+?)\.?(?::\d*)?$/iu;
+
+/** Is this host in a reserved name: example.com/.org/.net (or below), or under .test? */
+function isReservedHost(host: string | undefined): boolean {
+  if (host === undefined) return false;
+  const h = host.toLowerCase();
+  return (
+    ['example.com', 'example.org', 'example.net'].some((d) => h === d || h.endsWith(`.${d}`)) || h.endsWith('.test')
+  );
+}
+
 /**
  * Is this detected value one of OUR OWN reserved-range decoys? Used by scanners
  * (e.g. the Claude Code output guard) so already-sanitized text isn't flagged
  * as leaking secrets. Only types whose decoys are structurally recognizable are
  * covered — reserved doc ranges that real-world data can't legitimately use.
  * Conservative by design: a `false` here just means "treat as sensitive".
+ * URLs and hostnames are judged by their parsed host alone.
  */
 export function isLikelyDecoy(type: EntityType, value: string): boolean {
   switch (type) {
@@ -120,8 +135,9 @@ export function isLikelyDecoy(type: EntityType, value: string): boolean {
     case 'EMAIL':
       return /@(?:[a-z0-9-]+\.)*example\.(?:com|org|net)$|@[a-z0-9-]+\.test$/i.test(value); // RFC 2606
     case 'HOSTNAME':
+      return isReservedHost(BARE_HOST.exec(value)?.[1]); // RFC 2606
     case 'URL':
-      return /(?:^|\/\/|\.)example\.(?:com|org|net)(?:[/:]|$)/i.test(value) || /\.test$/i.test(value);
+      return isReservedHost(URL_HOST.exec(value)?.[1]); // RFC 2606
     case 'SSN':
       return /^9\d{2}-\d{2}-\d{4}$/.test(value); // area 900-999 never issued
     case 'PHONE':
