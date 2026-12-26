@@ -16,6 +16,7 @@ versions may include breaking changes.
 - `cloak wrap` starts the wrapped command without any `CLOAK_*` environment variable; the rest of the environment is passed on. Hooks inside a wrapped Claude Code need their packs from `--pack`.
 - Secret assignments inside escaped JSON (`\"password\":\"…\"`, at any escaping depth) are detected; only the value is replaced.
 - Hostname, email and connection-string detection takes time proportional to the input length on long runs of dots, hyphens and short labels; what is detected is unchanged.
+- Bridge and key files are written through an exclusively created temp file with a random name, which is removed if the write fails; `cloak hook end` also deletes leftover temp files of the session keyfile.
 
 ## [0.4.3] — 2026-10-26
 

@@ -13,8 +13,9 @@
 // process environment and can read the original files being sanitized. The
 // interactive CLI commands (sanitize/restore/inspect) never create keyfiles;
 // exported bridges you share remain passphrase-only. `cloak hook end` (wired to
-// Claude Code's SessionEnd) deletes the keyfile when the session ends; the
-// bridge stays, so a resumed session derives the key once more.
+// Claude Code's SessionEnd) deletes the keyfile and any leftover temp files of
+// it when the session ends; the bridge stays, so a resumed session derives the
+// key once more.
 //
 // Claude Code runs tool calls in parallel, so hooks take turns on the bridge: a
 // hook holds the exclusive lock file `<bridge>.lock` from load to save
@@ -35,7 +36,7 @@ import {
   readBridgeSalt,
   type MappingEntry,
 } from '../core/index';
-import { writeFileAtomic } from './io';
+import { removeLeftoverTemps, writeFileAtomic } from './io';
 
 export interface SessionCrypto {
   key: CryptoKey;
@@ -273,15 +274,29 @@ export async function loadSessionMapping(
   }
 }
 
-/** Delete the session keyfile. Returns whether there was one to delete. */
+/**
+ * Delete the session keyfile and any leftover temp files of it. Returns whether
+ * anything was deleted. Both are attempted; then the first error is thrown.
+ */
 export async function dropSessionKey(bridgePath: string): Promise<boolean> {
+  const keyPath = cachePathFor(bridgePath);
+  let deleted = false;
+  let failure: { error: unknown } | undefined;
+  // Temp files go first: one renamed into place meanwhile is then still caught
+  // by the keyfile's unlink.
   try {
-    await unlink(cachePathFor(bridgePath));
-    return true;
+    deleted = (await removeLeftoverTemps(keyPath)) > 0;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw e;
+    failure = { error: e };
   }
+  try {
+    await unlink(keyPath);
+    deleted = true;
+  } catch (e) {
+    if (errorCode(e) !== 'ENOENT') failure ??= { error: e };
+  }
+  if (failure) throw failure.error;
+  return deleted;
 }
 
 /** Re-encrypt and persist the session mapping with the (cached) session key. */

@@ -120,11 +120,12 @@ Two things to know before turning this on:
   cost ~50ms instead of ~1.5s. Plainly stated trade-off: the keyfile decrypts the
   session bridge without the passphrase — near-zero marginal risk here since the same
   user already holds `$CLOAK_PASS` in the environment. The transparent profile's
-  `SessionEnd` hook (`cloak hook end`) deletes the keyfile when the session ends and
-  keeps the encrypted bridge, so a resumed session keeps its decoys. If Claude Code
-  crashes, `SessionEnd` never runs: delete `$CLOAK_SESSION_BRIDGE.key` yourself (or
-  run `cloak hook end`), and delete `.cloak/` when you're done with the session's
-  mappings. Interactive CLI commands never create keyfiles; bridges you export and
+  `SessionEnd` hook (`cloak hook end`) deletes the keyfile and any leftover temp files
+  of it when the session ends and keeps the encrypted bridge, so a resumed session
+  keeps its decoys. If Claude Code crashes, `SessionEnd` never runs: run
+  `cloak hook end`, or delete `$CLOAK_SESSION_BRIDGE.key` and any
+  `$CLOAK_SESSION_BRIDGE.key.*.tmp` by hand. Delete `.cloak/` when you're done with the
+  session's mappings. Interactive CLI commands never create keyfiles; bridges you export and
   share stay passphrase-only. Parallel hooks take turns on the bridge, so calls that
   arrive together wait for each other; the ~50ms figure is for a call that does not wait.
 - The model is now reasoning over decoys. That's perfect for logs, config dumps, and
@@ -260,7 +261,9 @@ runs in a worker thread; when the deadline passes the worker is terminated and t
 fails closed (withhold / deny) while there is still time to answer. Keep the deadline
 comfortably below the hook's `timeout` — the shipped profiles set `"timeout": 30`.
 Session-bridge writes are atomic (temp file + rename), so a worker stopped mid-write
-can't corrupt the bridge. Hooks also hold `<bridge>.lock` from load to save, so parallel
+can't corrupt the bridge. The temp file has a random name and is created exclusively.
+A worker stopped mid-write can leave a temp file behind; `cloak hook end` removes those
+of the keyfile. Hooks also hold `<bridge>.lock` from load to save, so parallel
 hooks take turns. The lock file contains a process id, host name, random token and expiry
 time, but no key or mapping data. A lock from a dead process or past its expiry is
 recovered automatically. Waiting for the lock counts against `--deadline`, so several

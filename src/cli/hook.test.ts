@@ -826,4 +826,74 @@ describe('hook end (SessionEnd)', () => {
     delete process.env.CLOAK_SESSION_BRIDGE;
     expect(await hookEnd()).toBe(0);
   });
+
+  const UUID = '11111111-2222-4333-8444-555555555555';
+
+  it('deletes the keyfile and both forms of its leftover temp files', async () => {
+    const { existsSync } = await import('node:fs');
+    const bridge = process.env.CLOAK_SESSION_BRIDGE!;
+    const doomed = [`${bridge}.key`, `${bridge}.key.${UUID}.tmp`, `${bridge}.key.1234-0.tmp`];
+    for (const p of [bridge, ...doomed]) await writeFile(p, 'x');
+
+    expect(await hookEnd()).toBe(0);
+    expect(doomed.filter((p) => existsSync(p))).toEqual([]);
+    expect(existsSync(bridge)).toBe(true);
+  });
+
+  it('deletes leftover temp files with no keyfile and no passphrase', async () => {
+    const { existsSync } = await import('node:fs');
+    const tmp = `${process.env.CLOAK_SESSION_BRIDGE}.key.${UUID}.tmp`;
+    await writeFile(tmp, 'x');
+    delete process.env.CLOAK_PASS;
+
+    expect(await hookEnd()).toBe(0);
+    expect(existsSync(tmp)).toBe(false);
+  });
+
+  it('keeps every other file next to the bridge', async () => {
+    const { existsSync } = await import('node:fs');
+    await mkdir(join(dir, 'sub'));
+    await mkdir(join(dir, `session.cloak.key.${UUID}.tmp`));
+    const files = [
+      `session.cloak.${UUID}.tmp`,
+      `other.cloak.key.${UUID}.tmp`,
+      `my-session.cloak.key.${UUID}.tmp`,
+      'session.cloak.key.notes.tmp',
+      `session.cloak.key.${UUID}.tmp.bak`,
+      `session.cloak.key.${UUID}x.tmp`,
+      'session.cloak.lock',
+      join('sub', `session.cloak.key.${UUID}.tmp`),
+    ].map((n) => join(dir, n));
+    for (const p of files) await writeFile(p, 'x');
+
+    expect(await hookEnd()).toBe(0);
+    expect(files.filter((p) => !existsSync(p))).toEqual([]);
+    expect(existsSync(join(dir, `session.cloak.key.${UUID}.tmp`))).toBe(true);
+  });
+
+  it('returns 1 with one stderr line and still deletes temp files when the keyfile cannot be deleted', async () => {
+    const { existsSync } = await import('node:fs');
+    const bridge = process.env.CLOAK_SESSION_BRIDGE!;
+    const tmp = `${bridge}.key.${UUID}.tmp`;
+    await mkdir(`${bridge}.key`);
+    await writeFile(tmp, 'x');
+
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let code: number;
+    let written: string;
+    try {
+      code = await hookEnd();
+      written = stderr.mock.calls.map((c) => String(c[0])).join('');
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(code).toBe(1);
+    expect(written).toMatch(/^cloak hook end: could not delete every session key file: [^\n]+\n$/);
+    expect(existsSync(tmp)).toBe(false);
+  });
+
+  it('returns 0 when the bridge directory does not exist', async () => {
+    process.env.CLOAK_SESSION_BRIDGE = join(dir, 'missing', 'session.cloak');
+    expect(await hookEnd()).toBe(0);
+  });
 });

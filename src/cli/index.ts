@@ -30,7 +30,8 @@ COMMANDS
              a hook event as JSON on stdin, writes a hook response on stdout.
              'hook command' makes a failing Bash command report its exit code
              as output, so the output hooks check it.
-             'hook end' (SessionEnd) deletes the session keyfile.
+             'hook end' (SessionEnd) deletes the session keyfile and its
+             leftover temp files.
              --deadline <s> (default 20): past it, fail closed (withhold or
              deny). Keep it below the hook's Claude Code timeout.
   help       Show this help. (--version prints the version.)

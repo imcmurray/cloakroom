@@ -507,9 +507,10 @@ export async function cmdHook(args: ParsedArgs): Promise<number> {
 
 /**
  * End of session (SessionEnd): delete the cached session key, so the raw key
- * that decrypts the session bridge doesn't outlive the session. The bridge
- * itself stays (still passphrase-encrypted). SessionEnd can't block anything,
- * so a failure is only reported, with exit 1.
+ * that decrypts the session bridge doesn't outlive the session. Leftover temp
+ * files of the keyfile are deleted too. The bridge itself stays (still
+ * passphrase-encrypted). SessionEnd can't block anything, so a failure is only
+ * reported, with exit 1.
  */
 export async function hookEnd(): Promise<number> {
   const path = process.env.CLOAK_SESSION_BRIDGE;
@@ -518,7 +519,7 @@ export async function hookEnd(): Promise<number> {
     await dropSessionKey(path);
     return 0;
   } catch (e) {
-    err(`cloak hook end: could not delete ${path}.key: ${e instanceof Error ? e.message : String(e)}`);
+    err(`cloak hook end: could not delete every session key file: ${e instanceof Error ? e.message : String(e)}`);
     return 1;
   }
 }
