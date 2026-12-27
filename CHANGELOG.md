@@ -6,6 +6,17 @@ versions may include breaking changes.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-26
+
+### Upgrade
+**If you use the Claude Code hooks, re-copy the `hooks` block and the `permissions` rule from your
+profile** (`integrations/claude-code/settings.guard.json` or `settings.transparent.json`) into your
+Claude Code settings, replacing the old Cloakroom entries. Update `cloak` first: the new block calls
+`cloak hook command`, which older versions do not have. Updating the package alone does not change
+your settings, so without this step the output of failing commands and of `PowerShell` is not covered
+as described below. If you restore decoys into shell commands, set the `Bash|PowerShell` entry's
+command to `cloak hook restore` again after copying.
+
 ### Changed
 - Realistic decoys are drawn from `crypto.getRandomValues` instead of being derived from the original value. A repeated value keeps its decoy within one call and across calls via `priorMapping`; `SanitizeOptions.seed` still gives repeatable output for tests. The web app keeps a document's existing decoys when it re-sanitizes.
 - **Overlapping matches are covered in full.** A longer secret, URL, API key, JWT or private key keeps its whole span, and what other overlapping matches leave over is replaced too.

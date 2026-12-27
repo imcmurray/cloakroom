@@ -162,7 +162,7 @@ the staged filenames; `scan` accepts many files and reports per-file):
 ```yaml
 repos:
   - repo: https://github.com/imcmurray/cloakroom
-    rev: v0.4.2
+    rev: v0.5.0
     hooks:
       - id: cloak-scan
         # args: [--pack, .cloak/org-terms.json]   # optional org dictionary
