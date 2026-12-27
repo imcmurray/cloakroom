@@ -162,7 +162,24 @@ export async function cmdScan(args: ParsedArgs): Promise<number> {
   for (const f of files) {
     const text = await readInput(f);
     // Detect-only: reuse the engine but discard the mapping entirely.
-    const { audit } = engine.sanitize(text, opts);
+    const { audit, mapping } = engine.sanitize(text, opts);
+    // `audit` and `mapping` are parallel arrays.
+    const index = new Map(mapping.map((e, i) => [entryKey(e), i]));
+    for (const e of valuesAfterReservedHosts(mapping, opts)) {
+      const i = index.get(entryKey(e));
+      if (i !== undefined) {
+        audit[i].count += e.count;
+      } else {
+        audit.push({
+          type: e.type,
+          placeholder: e.placeholder,
+          detector: 'mixed',
+          confidence: 1,
+          count: e.count,
+          preview: maskPreview(e.original),
+        });
+      }
+    }
     total += audit.length;
     perFile.push({ file: f ?? '-', audit });
   }
@@ -549,15 +566,81 @@ function packsConfigured(packFlag?: string | true): boolean {
   return Boolean(process.env.CLOAK_PACKS) || typeof packFlag === 'string';
 }
 
+/** A copy of `url` with the scheme and host of every http(s) URL on a reserved host replaced by `~`. */
+function withoutReservedHosts(url: string): string {
+  // Created per call: these carry lastIndex state.
+  const start = /\bhttps?:\/\//gi;
+  // Scheme, host and trailing dot; the port stays in the text, to be checked.
+  const schemeAndHost = /https?:\/\/[\p{L}\p{M}\p{N}._-]+?\.?(?=(?::\d*)?(?:[/?#]|$))/iuy;
+  const parts: string[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = start.exec(url)) !== null) {
+    schemeAndHost.lastIndex = m.index;
+    const host = schemeAndHost.exec(url)?.[0];
+    // Not reserved: the search goes on directly after this `://`.
+    if (host === undefined || !isLikelyDecoy('URL', host)) continue;
+    // `~` can't be part of a scheme or host, so no new URL forms around it.
+    parts.push(url.slice(last, m.index), '~');
+    last = m.index + host.length;
+    start.lastIndex = last;
+  }
+  parts.push(url.slice(last));
+  return parts.join('');
+}
+
+/** What is found after the host of the reserved-host URLs in `mapping`. */
+function valuesAfterReservedHosts(mapping: MappingEntry[], opts: SanitizeOptions): MappingEntry[] {
+  const found: MappingEntry[] = [];
+  const reservedPlaceholders: string[] = [];
+  let pending = mapping;
+  for (;;) {
+    const rests: string[] = [];
+    for (const e of pending) {
+      reservedPlaceholders.push(e.placeholder);
+      if (e.type !== 'URL' || !isLikelyDecoy(e.type, e.original)) continue;
+      const rest = withoutReservedHosts(e.original);
+      if (rest.length < e.original.length) rests.push(rest);
+      else found.push(e); // the host could not be removed
+    }
+    if (rests.length === 0) return mergeEntries(found);
+    // One call for all URLs, so pack terms are compiled once. The separator
+    // keeps a match from running from one URL into the next.
+    pending = engine.sanitize(rests.join('\n"\n'), { ...opts, reservedPlaceholders }).mapping;
+    for (const e of pending) {
+      if (!isLikelyDecoy(e.type, e.original)) found.push(e);
+    }
+  }
+}
+
+const entryKey = (e: MappingEntry): string => `${e.type} ${e.original}`;
+
+/** Combine entries with the same type and original, adding their counts. The first entry's order and placeholder are kept. */
+function mergeEntries(...lists: MappingEntry[][]): MappingEntry[] {
+  const merged = new Map<string, MappingEntry>();
+  for (const list of lists) {
+    for (const e of list) {
+      const existing = merged.get(entryKey(e));
+      if (existing) existing.count += e.count;
+      else merged.set(entryKey(e), { ...e });
+    }
+  }
+  return [...merged.values()];
+}
+
 /**
  * Detect real secrets in a text, ignoring Cloakroom's own reserved-range decoys
- * (already-sanitized content must not re-trip the guard). Pack terms count as
- * secrets; pack whitelist entries never do.
+ * (already-sanitized content must not re-trip the guard). A URL on a reserved
+ * host is ignored as a whole, but what follows its host is checked. Pack terms
+ * count as secrets; pack whitelist entries never do.
  */
 function realSecretsIn(text: string, packs: PackOptions = NO_PACKS): MappingEntry[] {
-  return engine
-    .sanitize(text, { customTerms: packs.customTerms, whitelist: packs.whitelist })
-    .mapping.filter((m) => !isLikelyDecoy(m.type, m.original));
+  const opts: SanitizeOptions = { customTerms: packs.customTerms, whitelist: packs.whitelist };
+  const { mapping } = engine.sanitize(text, opts);
+  return mergeEntries(
+    mapping.filter((m) => !isLikelyDecoy(m.type, m.original)),
+    valuesAfterReservedHosts(mapping, opts),
+  );
 }
 
 /**
