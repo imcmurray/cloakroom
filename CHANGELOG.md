@@ -8,6 +8,7 @@ versions may include breaking changes.
 
 ### Changed
 - The Claude Code guard and `cloak scan` also check the port, path, query and fragment of URLs on reserved hosts such as `example.com`, and report what they find there under its own type.
+- The build and test tooling (vite, vitest, esbuild, vite-plugin-pwa) is updated to newer releases. The published CLI still has no runtime dependencies.
 
 ## [0.5.0] — 2026-12-26
 
