@@ -7,9 +7,16 @@
 // terms, whitelist, mode — lives in App and is passed down; each document's
 // mapping is its own, like separate bridge files.
 
-import { useEffect, useMemo, useState, type CSSProperties, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type SyntheticEvent } from 'react';
 import { useCloakroom } from './useCloakroom';
-import { decideSelectionAction, keepPresent, priorForResanitize, segmentizeSanitized } from './review';
+import {
+  decideSelectionAction,
+  keepPresent,
+  presentGaps,
+  recordIssued,
+  resanitizeOptions,
+  segmentizeSanitized,
+} from './review';
 import type { CustomTerm, EntityType, MappingEntry, RestoreSegment, SanitizeResult } from '../core/types';
 import type { DocSnapshot } from './session';
 import { Pane } from './Pane';
@@ -85,6 +92,15 @@ export function Workspace({
 
   const mapping = result?.mapping ?? [];
 
+  // Every placeholder this tab has issued, including ones for values no longer
+  // in the text. A ref, so the next run reads it without waiting for a render.
+  const [seedIssued] = useState(
+    () => seedSnapshot?.issued
+      ?? recordIssued([], (seedSnapshot ? seedSnapshot.result?.mapping : seedBridge) ?? []),
+  );
+  const issuedRef = useRef(seedIssued);
+  const latestRun = useRef(0);
+
   // Lift what the shell needs: tab label, claim ticket, and a full snapshot
   // for the (opt-in, encrypted) session save.
   useEffect(() => {
@@ -92,7 +108,7 @@ export function Workspace({
     onState({
       label: firstLine ? trunc(firstLine.trim(), 16) : 'Untitled',
       mapping,
-      snapshot: { original, aiResponse, result, outboundOpen, inboundOpen, imported },
+      snapshot: { original, aiResponse, result, outboundOpen, inboundOpen, imported, issued: issuedRef.current },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [original, result, aiResponse, outboundOpen, inboundOpen, imported]);
@@ -105,13 +121,15 @@ export function Workspace({
 
   async function runSanitizeWith(termsStr: string, wlStr: string, quiet = false) {
     const wl = wlStr.split('\n').map((s) => s.trim()).filter(Boolean);
+    const run = ++latestRun.current;
     const raw = await sanitize(original, {
-      mode,
+      ...resanitizeOptions(issuedRef.current, mode, wl),
       customTerms: parseTerms(termsStr),
-      whitelist: wl,
-      priorMapping: priorForResanitize(result?.mapping, mode, wl),
     });
+    // A newer run started meanwhile: showing this one would put unlisted placeholders on screen.
+    if (run !== latestRun.current) return null;
     const res = keepPresent(raw);
+    issuedRef.current = recordIssued(issuedRef.current, res.mapping, mode);
     setResult(res);
     setRestored('');
     setSegments([]);
@@ -127,8 +145,10 @@ export function Workspace({
   const runSanitize = () => runSanitizeWith(terms, whitelist);
 
   async function runRestore() {
-    if (!mapping.length) return note('Nothing to restore yet — sanitize first');
-    const { out, gaps, segments } = await desanitize(aiResponse, mapping);
+    const issued = issuedRef.current;
+    if (!issued.length) return note('Nothing to restore yet — sanitize first');
+    const { out, gaps: unseen, segments } = await desanitize(aiResponse, issued);
+    const gaps = presentGaps(unseen, mapping);
     setRestored(out);
     setSegments(segments);
     setGaps(gaps);
@@ -149,6 +169,7 @@ export function Workspace({
     const nextTerms = (terms.trim() ? terms.replace(/\n*$/, '\n') : '') + `${value} | ${type}`;
     setTerms(nextTerms);
     const res = await runSanitizeWith(nextTerms, whitelist, true);
+    if (!res) return;
     const hit = res.mapping.find((m) => m.original === value);
     note(hit ? `Cloaked “${trunc(value)}” — ${hit.count} occurrence${hit.count === 1 ? '' : 's'}` : `Added “${trunc(value)}” to your terms`);
   }
@@ -162,7 +183,7 @@ export function Workspace({
       .join('\n');
     setWhitelist(nextWl);
     setTerms(nextTerms);
-    await runSanitizeWith(nextTerms, nextWl, true);
+    if (!(await runSanitizeWith(nextTerms, nextWl, true))) return;
     note(`Un-cloaked “${trunc(entry.original)}” — added to your never-touch list`);
   }
 

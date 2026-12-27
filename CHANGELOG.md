@@ -19,6 +19,7 @@ versions may include breaking changes.
 - Bridge and key files are written through an exclusively created temp file with a random name, which is removed if the write fails; `cloak hook end` also deletes leftover temp files of the session keyfile.
 - The decoy check for URLs and hostnames compares the parsed host with `example.com`, `example.org`, `example.net` (and their subdomains) or `.test`.
 - **The hooks check every text field of a tool response.** Known path, metadata and encoded-image fields, including Grep's `filenames`, are passed on unchanged. Both profiles now match `PowerShell` wherever they match `Bash`; re-copy the `hooks` block from your profile to pick this up.
+- The web app keeps each placeholder tied to one value for as long as a document tab exists, across edits, mode switches and restored sessions, and restores replies to earlier versions of the document.
 
 ## [0.4.3] — 2026-10-26
 

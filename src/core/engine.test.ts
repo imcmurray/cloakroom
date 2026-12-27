@@ -177,6 +177,63 @@ describe('CloakroomEngine', () => {
   });
 });
 
+describe('reserved placeholders', () => {
+  const TEXT = 'from 10.1.2.3';
+  const token = { mode: 'token' } as const;
+
+  it('numbers a new token past a reserved one and leaves the reserved one out of the result', () => {
+    const r = engine.sanitize(TEXT, { ...token, reservedPlaceholders: ['«IPV4_3»'] });
+    expect(r.sanitized).toBe('from «IPV4_4»');
+    expect(r.mapping.map((m) => m.placeholder)).toEqual(['«IPV4_4»']);
+    expect(r.audit.map((a) => a.placeholder)).toEqual(['«IPV4_4»']);
+  });
+
+  it('numbers from 1 when nothing is reserved', () => {
+    expect(engine.sanitize(TEXT, token).sanitized).toBe('from «IPV4_1»');
+    expect(engine.sanitize(TEXT, { ...token, reservedPlaceholders: [] }).sanitized).toBe('from «IPV4_1»');
+  });
+
+  it('reads the type of tokens with digits or underscores, and takes the highest number', () => {
+    const r = engine.sanitize('host 2001:db8:1:2:3:4:5:6 card 4111 1111 1111 1111 ip 10.1.2.3', {
+      ...token,
+      reservedPlaceholders: ['«IPV6_7»', '«CREDIT_CARD_4»', '«IPV4_9»', '«IPV4_2»'],
+    });
+    expect(r.mapping.map((m) => m.placeholder).sort()).toEqual(['«CREDIT_CARD_5»', '«IPV4_10»', '«IPV6_8»']);
+  });
+
+  it('steps past reserved tokens whose type is not upper case', () => {
+    const r = engine.sanitize('at Acme.', {
+      ...token,
+      customTerms: [{ value: 'Acme', type: 'org' as 'ORG' }],
+      reservedPlaceholders: ['«org_1»', '«org_2»'],
+    });
+    expect(r.sanitized).toBe('at «org_3».');
+  });
+
+  it('does not give a reserved decoy to a value', () => {
+    const decoy = engine.sanitize(TEXT, { seed: 1 }).mapping[0].placeholder;
+    const r = engine.sanitize(TEXT, { seed: 1, reservedPlaceholders: [decoy] });
+    expect(r.mapping).toHaveLength(1);
+    expect(r.mapping[0].placeholder).not.toBe(decoy);
+    expect(r.sanitized).not.toBe(`from ${decoy}`);
+  });
+
+  it('lets the priorMapping value keep a placeholder that is also reserved, and no other value', () => {
+    for (const mode of ['token', 'realistic'] as const) {
+      const first = engine.sanitize(TEXT, { mode, seed: 1 });
+      const ph = first.mapping[0].placeholder;
+      const r = engine.sanitize('from 10.9.9.9 and 10.1.2.3', {
+        mode,
+        seed: 1,
+        priorMapping: first.mapping,
+        reservedPlaceholders: [ph],
+      });
+      expect(r.mapping.find((m) => m.original === '10.1.2.3')!.placeholder).toBe(ph);
+      expect(r.mapping.find((m) => m.original === '10.9.9.9')!.placeholder).not.toBe(ph);
+    }
+  });
+});
+
 describe('random decoys', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

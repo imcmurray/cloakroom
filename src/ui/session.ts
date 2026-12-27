@@ -22,6 +22,7 @@ import {
   type MappingEntry,
   type SanitizeResult,
 } from '../core/index';
+import type { IssuedEntry } from './review';
 
 export const SESSION_KEY = 'cloakroom.session.v1';
 export const SESSION_TTL_DAYS = 7;
@@ -34,6 +35,8 @@ export interface DocSnapshot {
   outboundOpen: boolean;
   inboundOpen: boolean;
   imported: boolean;
+  /** Every placeholder the tab has issued; absent in older saved sessions. */
+  issued?: IssuedEntry[];
 }
 
 /** The encrypted payload: the whole workspace. */
@@ -132,5 +135,7 @@ export function forgetSession(storage: StorageLike): void {
 
 /** Never persist an empty workspace over a real one by accident. */
 export function isWorthSaving(payload: SessionPayload): boolean {
-  return payload.docs.some((d) => d.original.trim() !== '' || (d.result?.mapping.length ?? 0) > 0);
+  return payload.docs.some(
+    (d) => d.original.trim() !== '' || (d.result?.mapping.length ?? 0) > 0 || (d.issued?.length ?? 0) > 0,
+  );
 }

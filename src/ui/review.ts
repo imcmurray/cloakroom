@@ -7,24 +7,73 @@
 // can't be restored and silently breaks occurrence consistency. Every change
 // goes through the engine as a term or whitelist entry instead.
 
-import type { MappingEntry, SanitizeResult } from '../core/types';
+import type { MappingEntry, SanitizeOptions, SanitizeResult } from '../core/types';
+
+/** A placeholder this document has issued. `mode` is the mode of the run that issued it; absent when unknown (imported bridge, older saved session). */
+export interface IssuedEntry extends MappingEntry {
+  mode?: 'realistic' | 'token';
+}
 
 /**
  * Mapping to pass as priorMapping when re-sanitizing a document, so values that
- * already have a decoy keep it. Token mode starts fresh; in realistic mode,
- * whitelisted originals and token-shaped placeholders are not carried. Entries
+ * already have a placeholder keep it. Whitelisted originals are not carried. An
+ * entry with a mode is carried only into that mode; one without is carried only
+ * into realistic mode, and only if its placeholder is not token-shaped. Entries
  * are copied with count 0 so counts reflect only the new text.
  */
 export function priorForResanitize(
-  prev: MappingEntry[] | undefined,
+  prev: IssuedEntry[] | undefined,
   mode: 'realistic' | 'token',
   whitelist: string[],
 ): MappingEntry[] {
-  if (!prev || prev.length === 0 || mode === 'token') return [];
+  if (!prev || prev.length === 0) return [];
   const wl = new Set(whitelist);
   return prev
-    .filter((e) => !wl.has(e.original) && !/^«[A-Z_]+_\d+»$/.test(e.placeholder))
-    .map((e) => ({ ...e, count: 0 }));
+    .filter((e) => {
+      if (wl.has(e.original)) return false;
+      if (e.mode) return e.mode === mode;
+      return mode === 'realistic' && !/^«[A-Z0-9_]+_\d+»$/.test(e.placeholder);
+    })
+    .map(({ type, original, placeholder }) => ({ type, original, placeholder, count: 0 }));
+}
+
+/**
+ * The issued list with the mapping's new placeholders appended. Entries already
+ * listed stay as they are.
+ */
+export function recordIssued(
+  issued: IssuedEntry[],
+  mapping: MappingEntry[],
+  mode?: 'realistic' | 'token',
+): IssuedEntry[] {
+  const listed = new Set(issued.map((e) => e.placeholder));
+  const out = [...issued];
+  for (const { type, original, placeholder } of mapping) {
+    if (listed.has(placeholder)) continue;
+    listed.add(placeholder);
+    out.push({ type, original, placeholder, count: 0, ...(mode ? { mode } : {}) });
+  }
+  return out;
+}
+
+/** Options for re-sanitizing a document that has already issued placeholders. */
+export function resanitizeOptions(
+  issued: IssuedEntry[],
+  mode: 'realistic' | 'token',
+  whitelist: string[],
+): Required<Pick<SanitizeOptions, 'mode' | 'whitelist' | 'priorMapping' | 'reservedPlaceholders'>> {
+  return {
+    mode,
+    whitelist,
+    priorMapping: priorForResanitize(issued, mode, whitelist),
+    reservedPlaceholders: issued.map((e) => e.placeholder),
+  };
+}
+
+/** The missing entries that belong to the current mapping. */
+export function presentGaps(gaps: MappingEntry[], current: MappingEntry[]): MappingEntry[] {
+  const present = new Set(current.map((e) => e.placeholder));
+  return gaps.filter((g) => present.has(g.placeholder));
 }
 
 /**

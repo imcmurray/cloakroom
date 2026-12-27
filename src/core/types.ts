@@ -74,6 +74,8 @@ export interface SanitizeOptions {
   whitelist?: string[];
   /** User-declared sensitive literals (names, company, project codenames) matched verbatim. */
   customTerms?: CustomTerm[];
+  /** Placeholders that must not be given to a new value. They are not added to the result mapping. */
+  reservedPlaceholders?: string[];
   /** Drop matches below this confidence. Default 0.5. */
   minConfidence?: number;
   /**

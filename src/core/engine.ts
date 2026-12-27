@@ -77,6 +77,17 @@ export class CloakroomEngine {
       }
     }
 
+    // Placeholders issued earlier that must not go to a new value. They only
+    // block reuse; a priorMapping value still keeps its own.
+    for (const p of opts.reservedPlaceholders ?? []) {
+      usedPlaceholders.add(p);
+      const tok = /^«([A-Z0-9_]+)_(\d+)»$/.exec(p);
+      if (tok) {
+        const type = tok[1] as EntityType;
+        tokenCounters.set(type, Math.max(tokenCounters.get(type) ?? 0, Number(tok[2])));
+      }
+    }
+
     const assign = (m: RawMatch): MappingEntry => {
       const key = mapKey(m.type, m.value);
       const existing = fwd.get(key);
@@ -125,9 +136,14 @@ export class CloakroomEngine {
     // Remainders always get a token: they can be a character or two long, and a
     // decoy that short could occur elsewhere in the text and break restoring.
     if (mode === 'token' || m.detector === OVERLAP_REMAINDER) {
-      const n = (counters.get(m.type) ?? 0) + 1;
+      // A custom term's type is free text, so a reserved token may not have
+      // raised the counter: step past any token that is already taken.
+      let n = counters.get(m.type) ?? 0;
+      let token: string;
+      do token = `«${m.type}_${++n}»`;
+      while (used.has(token));
       counters.set(m.type, n);
-      return `«${m.type}_${n}»`;
+      return token;
     }
     // realistic: re-roll with a salt nudge until unique — but only a bounded
     // number of times. Some decoy pools are small enough to exhaust (19 distinct

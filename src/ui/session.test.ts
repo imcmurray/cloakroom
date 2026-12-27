@@ -3,6 +3,8 @@ import {
   SESSION_KEY, newSessionKey, saveSession, peekSession, unlockSession, forgetSession,
   isWorthSaving, type SessionPayload, type StorageLike,
 } from './session';
+import { engine } from '../core/engine';
+import { keepPresent, recordIssued, resanitizeOptions } from './review';
 
 function memStorage(): StorageLike & { map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -82,6 +84,39 @@ describe('encrypted session restore', () => {
     storage.setItem(SESSION_KEY, '{corrupt');
     expect(peekSession(storage).state).toBe('none');
     expect(storage.map.has(SESSION_KEY)).toBe(false);
+  });
+
+  it('keeps the issued list across save and unlock, and continuing from it stays consistent', async () => {
+    const first = keepPresent(
+      engine.sanitize('from 10.1.2.3 to 10.9.9.9', { ...resanitizeOptions([], 'token', []) }),
+    );
+    const issued = [
+      ...recordIssued([], first.mapping, 'token'),
+      { type: 'EMAIL' as const, original: 'a@corp.com', placeholder: '«EMAIL_1»', count: 0 },
+    ];
+    const payload: SessionPayload = { ...PAYLOAD, docs: [{ ...PAYLOAD.docs[0], issued }] };
+    const storage = memStorage();
+    await saveSession(storage, await newSessionKey('pw'), payload);
+    expect(storage.map.get(SESSION_KEY)).not.toContain('10.9.9.9');
+    const { payload: back } = await unlockSession(storage, 'pw');
+    expect(back).toEqual(payload);
+
+    const restored = back.docs[0].issued!;
+    const next = keepPresent(
+      engine.sanitize('to 10.9.9.9 via 10.7.7.7', { ...resanitizeOptions(restored, 'token', []) }),
+    );
+    expect(next.sanitized).toBe('to «IPV4_2» via «IPV4_3»');
+    const all = recordIssued(restored, next.mapping, 'token');
+    expect(new Set(all.map((e) => e.placeholder)).size).toBe(all.length);
+    expect(engine.desanitize(first.sanitized, all)).toBe('from 10.1.2.3 to 10.9.9.9');
+  });
+
+  it('isWorthSaving counts a document that only has issued placeholders', () => {
+    const empty = { original: '', aiResponse: '', result: null, outboundOpen: true, inboundOpen: false, imported: false };
+    const entry = { type: 'IPV4' as const, original: '10.1.2.3', placeholder: '192.0.2.7', count: 0 };
+    const only = (issued: typeof entry[]) => ({ ...PAYLOAD, terms: '', whitelist: '', docs: [{ ...empty, issued }] });
+    expect(isWorthSaving(only([entry]))).toBe(true);
+    expect(isWorthSaving(only([]))).toBe(false);
   });
 
   it('isWorthSaving rejects an all-empty workspace', () => {
