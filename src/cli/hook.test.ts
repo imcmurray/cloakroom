@@ -549,6 +549,338 @@ describe('background task output (TaskOutput shape)', () => {
   });
 });
 
+describe('every text field of a tool response is checked', () => {
+  const PATHS = [
+    'filePath', 'file_path', 'path', 'notebook_path', 'filenames', 'cwd', 'outputDir', 'outputFile',
+    'output_file', 'rawOutputPath', 'persistedOutputPath',
+  ];
+  const METADATA = [
+    'type', 'mode', 'status', 'retrieval_status', 'task_type', 'task_id', 'taskId', 'shellId', 'bash_id',
+    'backgroundTaskId', 'cellType', 'cell_type', 'cell_id', 'output_type', 'language', 'media_type',
+    'mimeType', 'timestamp',
+  ];
+
+  const event = (tool_name: string | undefined, tool_response: unknown) => ({
+    hook_event_name: 'PostToolUse',
+    tool_name,
+    tool_response,
+  });
+  const updatedOf = (res: any): any => res.hookSpecificOutput.updatedToolOutput;
+  const guard = async (tool: string | undefined, resp: unknown) => updatedOf(await hookGuard(event(tool, resp)));
+  const sanitize = async (tool: string | undefined, resp: unknown) =>
+    updatedOf(await hookSanitize(event(tool, resp)));
+
+  const expectWithheld = (s: string) => {
+    expect(s).toContain('withheld');
+    expect(s).not.toContain('10.9.9.9');
+    expect(s).not.toContain('admin@bank.com');
+  };
+  const expectDecoyed = (s: string) => {
+    expect(s).not.toContain('10.9.9.9');
+    expect(s).not.toContain('admin@bank.com');
+    expect(s).not.toContain('withheld');
+    expect(s).toMatch(/^connect \d+\.\d+\.\d+\.\d+ as \S+@\S+$/);
+  };
+  const BOTH = [
+    ['guard', guard, expectWithheld],
+    ['sanitize', sanitize, expectDecoyed],
+  ] as const;
+
+  const notebook = () => ({
+    type: 'notebook',
+    file: {
+      filePath: '/srv/n.ipynb',
+      cells: [
+        {
+          cellType: 'code',
+          source: SECRET,
+          cell_id: 'c1',
+          language: 'python',
+          outputs: [{ output_type: 'stream', text: 'ok' }],
+        },
+      ],
+    },
+  });
+
+  it.each(BOTH)('%s checks a notebook cell source and keeps paths and metadata', async (_m, run, check) => {
+    const out = await run('Read', notebook());
+    check(out.file.cells[0].source);
+    expect(out.type).toBe('notebook');
+    expect(out.file.filePath).toBe('/srv/n.ipynb');
+    expect(out.file.cells[0]).toMatchObject({ cellType: 'code', cell_id: 'c1', language: 'python' });
+    expect(out.file.cells[0].outputs[0].output_type).toBe('stream');
+  });
+
+  it.each(BOTH)('%s checks unlisted fields of built-in tools', async (_m, run, check) => {
+    const bash = await run('Bash', { stdout: '', returnCodeInterpretation: SECRET });
+    check(bash.returnCodeInterpretation);
+    const task = await run('TaskOutput', { task: { task_id: 't1', result: SECRET } });
+    check(task.task.result);
+    expect(task.task.task_id).toBe('t1');
+    const other = await run('Grep', { somethingNew: SECRET, deeper: [[{ another: SECRET }]] });
+    check(other.somethingNew);
+    check(other.deeper[0][0].another);
+  });
+
+  it.each(BOTH)('%s checks server-chosen fields of MCP output', async (_m, run, check) => {
+    const out = await run('mcp__crm__lookup', {
+      content: [{ type: 'text', text: 'ok' }],
+      structuredContent: { path: SECRET, status: SECRET, customer: { note: SECRET } },
+    });
+    check(out.structuredContent.path);
+    check(out.structuredContent.status);
+    check(out.structuredContent.customer.note);
+    expect(out.content[0].type).toBe('text');
+  });
+
+  it.each([...PATHS, ...METADATA])('keeps the built-in field %s and checks its neighbour', async (name) => {
+    const resp = { [name]: SECRET, list: { [name]: [SECRET, [SECRET]] }, stdout: SECRET };
+    for (const tool of ['Bash', undefined]) {
+      const out = await guard(tool, resp);
+      expect(out[name]).toBe(SECRET);
+      expect(out.list[name]).toEqual([SECRET, [SECRET]]);
+      expectWithheld(out.stdout);
+    }
+  });
+
+  it.each([...PATHS, ...METADATA])('applies the shorter MCP list to the field %s', async (name) => {
+    const out = await guard('mcp__a__b', { [name]: SECRET, other: SECRET });
+    if (['type', 'mimeType', 'media_type'].includes(name)) expect(out[name]).toBe(SECRET);
+    else expectWithheld(out[name]);
+    expectWithheld(out.other);
+  });
+
+  it.each(BOTH)('%s keeps Grep file names and checks its content', async (_m, run, check) => {
+    const resp = {
+      mode: 'content',
+      numFiles: 1,
+      filenames: ['/srv/10.9.9.9/app.log'],
+      content: SECRET,
+      numLines: 1,
+    };
+    const { content, ...rest } = await run('Grep', resp);
+    check(content);
+    const { content: _in, ...input } = resp;
+    expect(rest).toEqual(input);
+  });
+
+  it.each(BOTH)('%s keeps Bash output paths and task ids', async (_m, run, check) => {
+    const kept = {
+      rawOutputPath: '/tmp/10.9.9.9/raw',
+      persistedOutputPath: '/tmp/10.9.9.9/saved',
+      backgroundTaskId: 'b-1',
+    };
+    const out = await run('Bash', { stdout: SECRET, ...kept });
+    check(out.stdout);
+    expect(out).toMatchObject(kept);
+  });
+
+  it.each(BOTH)('%s walks objects under a kept name, also inside arrays', async (_m, run, check) => {
+    const out = await run('Bash', { status: { detail: SECRET }, filenames: [{ note: SECRET, path: SECRET }] });
+    check(out.status.detail);
+    check(out.filenames[0].note);
+    expect(out.filenames[0].path).toBe(SECRET);
+  });
+
+  it.each(BOTH)('%s checks a plain string and strings in a top-level array', async (_m, run, check) => {
+    check(await run('Bash', SECRET));
+    for (const tool of ['Bash', 'mcp__a__b']) {
+      for (const s of await run(tool, [SECRET, SECRET])) check(s);
+    }
+  });
+
+  describe('encoded data', () => {
+    const imageRead = {
+      type: 'image',
+      file: {
+        base64: 'iVBORw0KGgoAAAANSUhEUg==',
+        type: 'image/png',
+        originalSize: 100,
+        dimensions: { originalWidth: 1, originalHeight: 1 },
+      },
+    };
+
+    it('leaves an image read alone in guard, sanitize and the fail-closed path', async () => {
+      expect(await hookGuard(event('Read', imageRead))).toBeNull();
+      expect(await hookSanitize(event('Read', imageRead))).toBeNull();
+      expect(hookFailClosed(event('Read', imageRead), 'slow')).toBeNull();
+      delete process.env.CLOAK_SESSION_BRIDGE;
+      delete process.env.CLOAK_PASS;
+      expect(await hookSanitize(event('Read', imageRead))).toBeNull();
+    });
+
+    const image = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+
+    it('leaves an MCP image block alone, beside checked text too', async () => {
+      expect(await hookSanitize(event('mcp__a__b', [image]))).toBeNull();
+      for (const [, run, check] of BOTH) {
+        const out = await run('mcp__a__b', [{ type: 'text', text: SECRET }, image]);
+        check(out[0].text);
+        expect(out[1]).toEqual(image);
+      }
+    });
+
+    it.each([
+      ['data with an audio MIME type', { data: 'UklGRg==\nAAAA', mimeType: 'audio/wav' }],
+      ['data with media_type', { data: 'iVBORw0KGgo=', media_type: 'image/jpeg' }],
+      ['image_data', { image_data: 'iVBORw0KGgo=' }],
+      ['base64 with line breaks', { base64: 'iVBO\r\nRw0K Ggo+/=' }],
+    ])('keeps %s', async (_name, resp) => {
+      for (const tool of ['Read', 'mcp__a__b']) {
+        expect(await hookSanitize(event(tool, resp))).toBeNull();
+        expect(hookFailClosed(event(tool, resp), 'slow')).toBeNull();
+      }
+    });
+
+    it.each([
+      ['data alone', 'data', {}],
+      ['data with image/png', 'data', { mimeType: 'image/png' }],
+      ['data with media_type audio/mp3', 'data', { media_type: 'audio/mp3' }],
+      ['base64', 'base64', {}],
+      ['image_data', 'image_data', {}],
+    ])('checks readable text in %s', async (_name, field, beside) => {
+      for (const tool of ['Bash', 'mcp__a__b']) {
+        for (const [, run, check] of BOTH) {
+          const out = await run(tool, { [field]: SECRET, ...beside });
+          check(out[field]);
+        }
+      }
+    });
+
+    it.each([
+      ['no MIME type', {}],
+      ['a text MIME type', { mimeType: 'text/plain' }],
+      ['a non-string MIME type', { mimeType: 1 }],
+      ['the MIME type on the parent only', { inner: { mimeType: 'image/png' } }],
+    ])('checks base64-looking data with %s', (_name, beside) => {
+      const res: any = hookFailClosed(event('mcp__a__b', { data: 'iVBORw0KGgo=', ...beside }), 'slow');
+      expect(updatedOf(res).data).toContain('withheld');
+    });
+
+    it('handles a multi-megabyte encoded value', () => {
+      const big = 'QUJD '.repeat(1_000_000);
+      expect(hookFailClosed(event('Read', { base64: big }), 'slow')).toBeNull();
+      const res = hookFailClosed(event('Read', { base64: `${big}!` }), 'slow');
+      expect(updatedOf(res).base64).toContain('withheld');
+    }, 30_000);
+  });
+
+  describe('shape and results', () => {
+    const mixed = () => ({
+      z: SECRET,
+      n: 3,
+      yes: true,
+      no: false,
+      nothing: null,
+      emptyList: [] as unknown[],
+      emptyObject: {},
+      empty: '',
+      list: [SECRET, '', 0, null, false, [SECRET, []], { b: SECRET, a: 'fine' }],
+      '10.9.9.9': 'key stays',
+      filePath: '/srv/a',
+    });
+    const shape = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(shape);
+      if (v && typeof v === 'object') return Object.entries(v).map(([k, x]) => [k, shape(x)]);
+      return typeof v === 'string' ? 'string' : v;
+    };
+
+    it.each(BOTH)('%s keeps keys, order, lengths, types and the input', async (_m, run, check) => {
+      const input = mixed();
+      const out = await run('Bash', input);
+      expect(input).toEqual(mixed());
+      expect(shape(out)).toEqual(shape(mixed()));
+      check(out.z);
+      check(out.list[0]);
+      check(out.list[5][0]);
+      check(out.list[6].b);
+      expect(out.empty).toBe('');
+      expect(out.list[1]).toBe('');
+      expect(out.filePath).toBe('/srv/a');
+    });
+
+    it('keeps a __proto__ key from parsed JSON as an ordinary key', async () => {
+      const out = await guard('mcp__a__b', JSON.parse(`{"__proto__":{"note":"${SECRET}"}}`));
+      expect(Object.keys(out)).toEqual(['__proto__']);
+      expectWithheld(Object.getOwnPropertyDescriptor(out, '__proto__')!.value.note);
+    });
+
+    it('counts an empty string as checked, and kept fields and numbers as not', async () => {
+      expect(await hookSanitize(event('Bash', { stdout: '' }))).not.toBeNull();
+      expect(hookFailClosed(event('Bash', { stdout: '' }), 'slow')).not.toBeNull();
+      const none = { filePath: '/srv/a', filenames: ['b'], type: 'x', n: 1, ok: true, z: null };
+      expect(await hookSanitize(event('Read', none))).toBeNull();
+      expect(hookFailClosed(event('Read', none), 'slow')).toBeNull();
+    });
+
+    it('gives one value the same decoy in every field, restorable afterwards', async () => {
+      const out = await sanitize('Bash', { stdout: SECRET, returnCodeInterpretation: SECRET, more: [SECRET] });
+      expectDecoyed(out.stdout);
+      expect(out.returnCodeInterpretation).toBe(out.stdout);
+      expect(out.more[0]).toBe(out.stdout);
+      const res: any = await hookRestore({ tool_name: 'Write', tool_input: { content: out.more[0] } });
+      expect(res.hookSpecificOutput.updatedInput.content).toBe(SECRET);
+    });
+
+    it('withholds every non-empty checked string when one holds a secret', async () => {
+      const out = await guard('Bash', { stdout: 'fine', other: SECRET, stderr: '', filePath: '/srv/a' });
+      expectWithheld(out.stdout);
+      expect(out.other).toBe(out.stdout);
+      expect(out.stderr).toBe('');
+      expect(out.filePath).toBe('/srv/a');
+    });
+
+    it('leaves a clean response alone in guard, even with a secret in a kept field', async () => {
+      expect(await hookGuard(event('Read', { ...notebook(), file: { filePath: SECRET, note: 'ok' } }))).toBeNull();
+    });
+
+    it('withholds newly checked fields and keeps paths when the session env is missing', async () => {
+      delete process.env.CLOAK_SESSION_BRIDGE;
+      delete process.env.CLOAK_PASS;
+      const out = await sanitize('Read', notebook());
+      expectWithheld(out.file.cells[0].source);
+      expect(out.type).toBe('notebook');
+      expect(out.file.filePath).toBe('/srv/n.ipynb');
+      expect(out.file.cells[0]).toMatchObject({ cellType: 'code', cell_id: 'c1', language: 'python' });
+    });
+
+    it('uses the MCP list on the fail-closed path', () => {
+      const resp = { path: SECRET, type: 'text' };
+      const mcp = updatedOf(hookFailClosed(event('mcp__a__b', resp), 'slow'));
+      expectWithheld(mcp.path);
+      expect(mcp.type).toBe('text');
+      expect(hookFailClosed(event('Read', resp), 'slow')).toBeNull();
+    });
+  });
+
+  describe('PowerShell', () => {
+    const resp = { stdout: SECRET, stderr: '', interrupted: false };
+
+    it.each(BOTH)('%s checks successful output', async (_m, run, check) => {
+      const out = await run('PowerShell', resp);
+      check(out.stdout);
+      expect(out.stderr).toBe('');
+      expect(out.interrupted).toBe(false);
+    });
+
+    it('gets no command rewrite, and only the warning after a failure', async () => {
+      const call = { hook_event_name: 'PreToolUse', tool_name: 'PowerShell', tool_input: { command: 'exit 1' } };
+      expect(await hookCommand(call)).toBeNull();
+      const failed = { hook_event_name: 'PostToolUseFailure', tool_name: 'PowerShell', error: SECRET };
+      const res: any = await runHookMode({ mode: 'sanitize', evt: failed });
+      expect(Object.keys(res.hookSpecificOutput).sort()).toEqual(['additionalContext', 'hookEventName']);
+      expect(JSON.stringify(res)).not.toContain('10.9.9.9');
+    });
+
+    it('restores decoys into a command only with approval, without an exit-code line', async () => {
+      const ip = await decoyIp();
+      const res: any = await hookRestore({ tool_name: 'PowerShell', tool_input: { command: `ping ${ip}` } });
+      expect(res.hookSpecificOutput.permissionDecision).toBe('ask');
+      expect(res.hookSpecificOutput.updatedInput.command).toBe('ping 10.9.9.9');
+    });
+  });
+});
+
 describe('shipped Claude Code profiles', () => {
   const load = async (name: string): Promise<any> =>
     JSON.parse(await readFile(join('integrations', 'claude-code', `settings.${name}.json`), 'utf8'));
@@ -565,7 +897,7 @@ describe('shipped Claude Code profiles', () => {
 
     const bash = p.hooks.PreToolUse.filter((e: any) => matches(e.matcher, 'Bash'));
     expect(bash).toHaveLength(1);
-    expect(bash[0]).toMatchObject(entry('Bash', 'cloak hook command'));
+    expect(bash[0]).toMatchObject(entry('Bash|PowerShell', 'cloak hook command'));
 
     expect(p.hooks.PostToolUseFailure).toEqual([entry('Bash|PowerShell|Grep|mcp__.*', `cloak hook ${mode}`)]);
 
@@ -574,6 +906,49 @@ describe('shipped Claude Code profiles', () => {
     }
     const kept = name === 'guard' ? entry('Read', 'cloak hook guard') : entry('Write|Edit', 'cloak hook restore');
     expect(p.hooks.PreToolUse).toContainEqual(kept);
+  });
+
+  it.each(['guard', 'transparent'])('%s profile matches PowerShell wherever it matches Bash', async (name) => {
+    const p = await load(name);
+    for (const [event, entries] of Object.entries<any[]>(p.hooks)) {
+      for (const e of entries) {
+        if (e.matcher === undefined) continue;
+        expect(matches(e.matcher, 'PowerShell'), `${event} ${e.matcher}`).toBe(matches(e.matcher, 'Bash'));
+      }
+    }
+    const pre = (tool: string) => p.hooks.PreToolUse.filter((e: any) => matches(e.matcher, tool));
+    expect(pre('PowerShell')).toHaveLength(1);
+    expect(pre('PowerShell')[0]).toBe(pre('Bash')[0]);
+  });
+
+  it.each([
+    [
+      'guard',
+      {
+        PreToolUse: [
+          ['Read', 'cloak hook guard'],
+          ['Bash|PowerShell', 'cloak hook command'],
+        ],
+        PostToolUse: [['Bash|PowerShell|Grep|TaskOutput|BashOutput|mcp__.*', 'cloak hook guard']],
+        PostToolUseFailure: [['Bash|PowerShell|Grep|mcp__.*', 'cloak hook guard']],
+      },
+    ],
+    [
+      'transparent',
+      {
+        PreToolUse: [
+          ['Write|Edit', 'cloak hook restore'],
+          ['Bash|PowerShell', 'cloak hook command'],
+        ],
+        PostToolUse: [['Read|Bash|PowerShell|Grep|TaskOutput|BashOutput|mcp__.*', 'cloak hook sanitize']],
+        PostToolUseFailure: [['Bash|PowerShell|Grep|mcp__.*', 'cloak hook sanitize']],
+      },
+    ],
+  ])('%s profile has exactly the expected matchers and commands', async (name, expected) => {
+    const p = await load(name);
+    for (const [event, entries] of Object.entries(expected)) {
+      expect(p.hooks[event].map((e: any) => [e.matcher, e.hooks[0].command]), event).toEqual(entries);
+    }
   });
 });
 

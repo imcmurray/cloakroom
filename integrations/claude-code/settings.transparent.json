@@ -1,6 +1,6 @@
 {
   "//": "Cloakroom TRANSPARENT profile for Claude Code. The 'magic' mode.",
-  "//1": "PostToolUse sanitizes Read/Bash/Grep/MCP-tool output into decoys BEFORE the model sees it;",
+  "//1": "PostToolUse sanitizes Read/Bash/PowerShell/Grep/MCP-tool output into decoys BEFORE the model sees it;",
   "//2": "PreToolUse restores real values before a Write/Edit hits disk; some writes ask for your approval first.",
   "//3": "Do NOT combine with the guard profile (guard would deny the read the sanitizer wants).",
   "//4": "Requires env in the shell that launches Claude Code:",
@@ -17,7 +17,7 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Read|Bash|Grep|TaskOutput|BashOutput|mcp__.*",
+        "matcher": "Read|Bash|PowerShell|Grep|TaskOutput|BashOutput|mcp__.*",
         "hooks": [{ "type": "command", "command": "cloak hook sanitize", "timeout": 30 }]
       }
     ],
@@ -33,8 +33,8 @@
         "hooks": [{ "type": "command", "command": "cloak hook restore", "timeout": 30 }]
       },
       {
-        "//": "To also restore decoys inside shell commands (e.g. ssh to a decoyed IP), change this command to `cloak hook restore`; don't add a second PreToolUse hook on Bash. A restored command always asks for your approval, even in bypass mode, because a command can send the real values somewhere; in headless (-p) runs it is blocked.",
-        "matcher": "Bash",
+        "//": "To also restore decoys inside shell commands (e.g. ssh to a decoyed IP), change this command to `cloak hook restore`; don't add a second PreToolUse hook on Bash or PowerShell. A restored command always asks for your approval, even in bypass mode, because a command can send the real values somewhere; in headless (-p) runs it is blocked.",
+        "matcher": "Bash|PowerShell",
         "hooks": [{ "type": "command", "command": "cloak hook command", "timeout": 30 }]
       }
     ],

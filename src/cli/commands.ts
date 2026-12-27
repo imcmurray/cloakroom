@@ -262,55 +262,67 @@ function sessionBridge(): { path: string; pass: string } | null {
   return { path, pass };
 }
 
-/**
- * Text-bearing fields inside a tool_response. Claude Code VALIDATES a hook's
- * updatedToolOutput against the tool's output schema (mismatch → the hook's
- * output is ignored), so we must return the SAME shape with only these fields
- * transformed — e.g. Bash `{stdout, stderr, ...}`, Read `{file: {content, ...}}`.
- * Deliberately NOT filePath/paths: those already reached the model via
- * tool_input (which PostToolUse cannot change), and mangling them can break
- * the harness's file-state tracking.
- */
-const TEXT_FIELDS = new Set(['stdout', 'stderr', 'output', 'content', 'text']);
+/** Path and metadata fields of the built-in tools: kept as they are. */
+const KEPT_FIELDS: ReadonlySet<string> = new Set([
+  // paths
+  'filePath', 'file_path', 'path', 'notebook_path', 'filenames', 'cwd', 'outputDir',
+  'outputFile', 'output_file', 'rawOutputPath', 'persistedOutputPath',
+  // metadata
+  'type', 'mode', 'status', 'retrieval_status', 'task_type', 'task_id', 'taskId', 'shellId',
+  'bash_id', 'backgroundTaskId', 'cellType', 'cell_type', 'cell_id', 'output_type', 'language',
+  'media_type', 'mimeType', 'timestamp',
+]);
+/** The same for MCP tools, whose other field names are chosen by the server. */
+const MCP_KEPT_FIELDS: ReadonlySet<string> = new Set(['type', 'mimeType', 'media_type']);
+/** Fields holding base64 file data. */
+const ENCODED_FIELDS: ReadonlySet<string> = new Set(['base64', 'image_data']);
+
+/** Only base64 characters and whitespace. A single scan, so linear time. */
+const isBase64 = (s: string): boolean => !/[^A-Za-z0-9+/=\s]/.test(s);
+
+/** Is this object's `data` an image or audio payload, going by its MIME type? */
+function hasMediaType(holder: Record<string, unknown>): boolean {
+  return [holder['mimeType'], holder['media_type']].some(
+    (t) => typeof t === 'string' && (t.startsWith('image/') || t.startsWith('audio/')),
+  );
+}
 
 /**
- * Deep-copy a tool_response, applying `fn` to every text-bearing string field
- * (recursing through nested objects/arrays, e.g. Read's `file.content`).
- * `found` reports whether any text field existed at all — false for e.g. an
+ * Deep-copy a tool_response, applying `fn` to every string value except path,
+ * metadata and encoded-data fields. Claude Code VALIDATES a hook's
+ * updatedToolOutput against the tool's output schema (mismatch → the hook's
+ * output is ignored), so the copy has the SAME shape: only string values change.
+ * `found` reports whether any string was passed to `fn` — false for e.g. an
  * image read (`file.base64`), which has nothing cloak can sanitize.
  */
 function transformResponseText(
   resp: unknown,
+  toolName: string | undefined,
   fn: (s: string) => string,
 ): { updated: unknown; found: boolean } {
-  if (typeof resp === 'string') return { updated: fn(resp), found: true };
-  if (Array.isArray(resp)) {
-    let found = false;
-    const updated = resp.map((item) => {
-      const r = transformResponseText(item, fn);
-      found = found || r.found;
-      return r.updated;
-    });
-    return { updated, found };
-  }
-  if (resp && typeof resp === 'object') {
-    let found = false;
-    const updated: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(resp as Record<string, unknown>)) {
-      if (TEXT_FIELDS.has(k) && typeof v === 'string') {
-        updated[k] = fn(v);
-        found = true;
-      } else if (v && typeof v === 'object') {
-        const r = transformResponseText(v, fn);
-        updated[k] = r.updated;
-        found = found || r.found;
-      } else {
-        updated[k] = v;
+  const kept = toolName?.startsWith('mcp__') ? MCP_KEPT_FIELDS : KEPT_FIELDS;
+  let found = false;
+  // `field` is the name the value sits under, carried through arrays; `holder`
+  // is the object that has the value directly as a field.
+  const walk = (value: unknown, field?: string, holder?: Record<string, unknown>): unknown => {
+    if (typeof value === 'string') {
+      if (field !== undefined) {
+        if (kept.has(field)) return value;
+        const encoded = ENCODED_FIELDS.has(field) || (field === 'data' && holder !== undefined && hasMediaType(holder));
+        if (encoded && isBase64(value)) return value;
       }
+      found = true;
+      return fn(value);
     }
-    return { updated, found };
-  }
-  return { updated: resp, found: false };
+    if (Array.isArray(value)) return value.map((item) => walk(item, field));
+    if (value && typeof value === 'object') {
+      const obj = value as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, walk(v, k, obj)]));
+    }
+    return value;
+  };
+  const updated = walk(resp);
+  return { updated, found };
 }
 
 /** A hook response object to serialize to stdout, or null for a no-op. */
@@ -409,7 +421,7 @@ export function hookFailClosed(evt: HookEvent, why: string): HookResponse {
   const resp = evt.tool_response ?? evt.tool_result;
   if (evt.hook_event_name !== 'PreToolUse' && resp !== undefined && resp !== null) {
     const msg = `[cloak: output withheld from context — ${why}]`;
-    const { updated, found } = transformResponseText(resp, (s) => (s ? msg : s));
+    const { updated, found } = transformResponseText(resp, evt.tool_name, (s) => (s ? msg : s));
     if (!found) return null; // nothing text-bearing (e.g. an image read) → nothing to leak
     return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: updated } };
   }
@@ -553,8 +565,8 @@ function realSecretsIn(text: string, packs: PackOptions = NO_PACKS): MappingEntr
  * bridge or env — it never transforms, it only blocks/withholds.
  *   - PreToolUse (Read): deny reading a secret-laden file, a PDF, or a file
  *     that cannot be read as UTF-8 or UTF-16 text (images excepted).
- *   - PostToolUse (Bash/Grep): if the tool's output contains secrets, replace it
- *     with a short notice so the raw text never reaches the model. This closes
+ *   - PostToolUse (Bash/PowerShell/Grep/task/MCP output): if the tool's output
+ *     contains secrets, replace it with a short notice so the raw text never reaches the model. This closes
  *     the `cat secrets.txt`-via-shell bypass of the Read guard.
  * Fail-CLOSED on internal errors, like the transparent hooks: an error used to
  * return "allow", which let exactly the output the guard exists to stop through.
@@ -574,7 +586,7 @@ export async function hookGuard(evt: HookEvent, packFlag?: string | true): Promi
     const resp = evt.tool_response ?? evt.tool_result;
     if (evt.hook_event_name === 'PostToolUse' && resp !== undefined && resp !== null) {
       const found = new Map<string, MappingEntry>();
-      transformResponseText(resp, (s) => {
+      transformResponseText(resp, evt.tool_name, (s) => {
         for (const m of realSecretsIn(s, packs)) found.set(`${m.type}:${m.original}`, m);
         return s;
       });
@@ -584,7 +596,7 @@ export async function hookGuard(evt: HookEvent, packFlag?: string | true): Promi
         `[cloak guard: this output contained ${found.size} PII/secret value(s) (${types}) ` +
         `and was withheld from context. Run the command through 'cloak sanitize' (or enable ` +
         `the transparent profile) to work on a decoyed copy, or ask the user how to proceed.]`;
-      const { updated } = transformResponseText(resp, (s) => (s ? notice : s));
+      const { updated } = transformResponseText(resp, evt.tool_name, (s) => (s ? notice : s));
       return { hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: updated } };
     }
 
@@ -655,13 +667,13 @@ export async function hookSanitize(
       // Key-cached session load: PBKDF2 runs once per session, not twice per tool call.
       const { mapping: prior, crypto: sc } = await loadSessionMapping(session.path, session.pass);
       let mapping = prior;
-      const { updated, found } = transformResponseText(resp, (s) => {
+      const { updated, found } = transformResponseText(resp, evt.tool_name, (s) => {
         const r = engine.sanitize(s, {
           priorMapping: mapping,
           customTerms: packs.customTerms,
           whitelist: packs.whitelist,
         });
-        mapping = r.mapping; // accumulate across stdout/stderr/content fields
+        mapping = r.mapping; // accumulate across all checked strings
         return r.sanitized;
       });
       if (!found) return null;
