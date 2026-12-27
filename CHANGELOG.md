@@ -6,10 +6,6 @@ versions may include breaking changes.
 
 ## [Unreleased]
 
-### Changed
-- The Claude Code guard and `cloak scan` also check the port, path, query and fragment of URLs on reserved hosts such as `example.com`, and report what they find there under its own type.
-- The build and test tooling (vite, vitest, esbuild, vite-plugin-pwa) is updated to newer releases. The published CLI still has no runtime dependencies.
-
 ## [0.5.0] — 2026-12-26
 
 ### Upgrade
@@ -18,11 +14,12 @@ profile** (`integrations/claude-code/settings.guard.json` or `settings.transpare
 Claude Code settings, replacing the old Cloakroom entries. Update `cloak` first: the new block calls
 `cloak hook command`, which older versions do not have. Updating the package alone does not change
 your settings, so without this step the output of failing commands and of `PowerShell` is not covered
-as described below. If you restore decoys into shell commands, set the `Bash|PowerShell` entry's
+as described below. Hooks inside `cloak wrap -- claude` no longer see `$CLOAK_PACKS`: name the packs
+with `--pack` in the hook command. If you restore decoys into shell commands, set the `Bash|PowerShell` entry's
 command to `cloak hook restore` again after copying.
 
 ### Changed
-- Realistic decoys are drawn from `crypto.getRandomValues` instead of being derived from the original value. A repeated value keeps its decoy within one call and across calls via `priorMapping`; `SanitizeOptions.seed` still gives repeatable output for tests. The web app keeps a document's existing decoys when it re-sanitizes.
+- Realistic decoys are drawn from `crypto.getRandomValues` instead of being derived from the original value. A repeated value keeps its decoy within one call and across calls via `priorMapping`; `SanitizeOptions.seed` still gives repeatable output for tests. Text sanitized with an earlier version keeps its old decoys, which can be matched to a guessed original, so sanitize it again before sharing it further. The web app keeps a document's existing decoys when it re-sanitizes.
 - **Overlapping matches are covered in full.** A longer secret, URL, API key, JWT or private key keeps its whole span, and what other overlapping matches leave over is replaced too.
 - The CLI and the Claude Code guard decode UTF-16 text (with or without a byte-order mark) as well as UTF-8. PDFs and files that cannot be read as text are refused, with a message saying to extract or convert the text first.
 - **The hooks check the output of failing Bash commands.** A new `cloak hook command` mode (also done by `cloak hook restore` on Bash) appends an `[exit code N]` line so a failing command arrives as normal output; commands it cannot rewrite safely, such as ones using `exit` or `set -e`, are denied with a reason, and unchecked error text gets a `PostToolUseFailure` warning. Re-copy the `hooks` block and the `permissions` rule from your profile to pick this up.
@@ -35,6 +32,9 @@ command to `cloak hook restore` again after copying.
 - The decoy check for URLs and hostnames compares the parsed host with `example.com`, `example.org`, `example.net` (and their subdomains) or `.test`.
 - **The hooks check every text field of a tool response.** Known path, metadata and encoded-image fields, including Grep's `filenames`, are passed on unchanged. Both profiles now match `PowerShell` wherever they match `Bash`; re-copy the `hooks` block from your profile to pick this up.
 - The web app keeps each placeholder tied to one value for as long as a document tab exists, across edits, mode switches and restored sessions, and restores replies to earlier versions of the document.
+- The Claude Code guard and `cloak scan` also check the port, path, query and fragment of URLs on reserved hosts such as `example.com`, and report what they find there under its own type.
+- Slack tokens with hyphen-separated segments, AWS temporary access key ids (`ASIA…`) and private-key blocks cut off before their end line are detected.
+- The build and test tooling (vite, vitest, esbuild, vite-plugin-pwa) is updated to newer releases. The published CLI still has no runtime dependencies.
 
 ## [0.4.3] — 2026-10-26
 

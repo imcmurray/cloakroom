@@ -199,15 +199,15 @@ make
 EOF
 ```
 
-**Background and timeouts** (expected behaviour, on the pre-release check list):
+**Background and timeouts** (checked with Claude Code 2.1.358):
 
 - With `run_in_background`, the command is left as it is, unless
-  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` is `1` or `true`. Its output is expected to
-  go to a file that the model reads with `Read`, or to come from
-  `TaskOutput` / `BashOutput`; the profiles match all of these.
-- A command that times out or is interrupted is killed before the `echo` runs. It is
-  expected to arrive as `PostToolUseFailure`, so only the warning applies. If Claude
-  Code moves it to the background instead, the background rules apply.
+  `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` is `1` or `true`. Its output goes to a file
+  that the model reads with `Read`, or comes from `TaskOutput` / `BashOutput`; the
+  profiles match all of these.
+- A command that reaches its time limit is moved to the background, and the same rules
+  apply. One that is interrupted is killed before the `echo` runs; if it arrives as
+  `PostToolUseFailure`, only the warning applies.
 
 **Not covered:**
 
