@@ -200,8 +200,8 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--brass); 
   border-radius: 3px; padding: 0 2px;
 }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 9px; }
-.legend .chip { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; color: var(--muted); }
-.legend .chip i { width: 9px; height: 9px; border-radius: 3px; }
+.legend .chip { display: inline-flex; align-items: center; gap: 5px; font-family: var(--mono); font-size: 10px; letter-spacing: 0.06em; color: var(--muted); overflow-wrap: anywhere; }
+.legend .chip i { width: 9px; height: 9px; border-radius: 3px; flex: none; }
 
 /* "How do I use this?" disclosure in the sidebar */
 details.help { margin: 4px 0 2px; }
@@ -226,7 +226,7 @@ details.help p.ex { font-family: var(--mono); background: var(--vault-3); border
 .ghost:hover { border-color: var(--brass-dim); }
 .ghost.file { display: inline-flex; align-items: center; }
 
-.warn { margin: 10px 0 0; color: var(--alert); font-size: 12px; font-weight: 600; }
+.warn { margin: 10px 0 0; color: var(--alert); font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
 
 /* review-and-refine: decoys are clickable (un-cloak), selections raise the action bar */
 .readout .hl.decoy { cursor: pointer; }
@@ -237,7 +237,7 @@ details.help p.ex { font-family: var(--mono); background: var(--vault-3); border
   background: var(--vault-2); border: 1px dashed var(--brass-dim); border-radius: 10px;
   font-size: 12.5px;
 }
-.actionbar .sel-quote { font-family: var(--mono); color: var(--paper); }
+.actionbar .sel-quote { font-family: var(--mono); color: var(--paper); overflow-wrap: anywhere; }
 .actionbar .sel-quote code { color: var(--brass); }
 .actionbar .sel-as { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .actionbar select {
@@ -254,7 +254,7 @@ details.help p.ex { font-family: var(--mono); background: var(--vault-3); border
 /* audit ticket list */
 .audit { background: var(--vault-2); border: 1px dashed var(--brass-dim); border-radius: 14px; padding: 16px; }
 .audit ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 7px; }
-.audit li { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-family: var(--mono); }
+.audit li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12.5px; font-family: var(--mono); overflow-wrap: anywhere; }
 .audit .tag { font-size: 10px; font-weight: 700; letter-spacing: 0.08em; color: var(--brass); min-width: 96px; }
 .audit .mask { color: var(--paper); }
 .audit .to { color: var(--muted); }
@@ -294,6 +294,7 @@ details.help p.ex { font-family: var(--mono); background: var(--vault-3); border
   background: var(--ink); color: var(--paper); border: 1px solid var(--brass-dim);
   padding: 10px 16px; border-radius: 999px; font-size: 13px; font-weight: 600;
   box-shadow: 0 12px 40px #0008;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 900px) {

@@ -6,6 +6,9 @@ versions may include breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+- The web app no longer scrolls sideways on phone-width screens; long values wrap.
+
 ## [0.5.0] — 2026-12-26
 
 ### Upgrade
