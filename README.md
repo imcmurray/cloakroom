@@ -194,6 +194,7 @@ npm run dev     # the browser app
 
 Dev loop, layout, and project conventions (zero-dependency CLI, the one-hit network
 grep rule, mapping-is-the-secret): [`CONTRIBUTING.md`](CONTRIBUTING.md). Changes:
+[What's new](docs/whatsnew/README.md), with examples and upgrade steps, and
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Status

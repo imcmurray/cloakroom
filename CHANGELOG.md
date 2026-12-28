@@ -4,6 +4,8 @@ All notable changes to Cloakroom are noted here. The format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); this project is pre-1.0, so minor
 versions may include breaking changes.
 
+Examples, upgrade steps and how to go back are in [What's new](docs/whatsnew/README.md).
+
 ## [Unreleased]
 
 ### Fixed
