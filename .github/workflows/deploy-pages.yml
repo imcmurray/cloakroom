@@ -3,6 +3,10 @@ name: Deploy demo to GitHub Pages
 on:
   push:
     branches: [main]
+    # Pushes that change only docs or Markdown leave the demo as it is.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
   workflow_dispatch:
 
 permissions:
